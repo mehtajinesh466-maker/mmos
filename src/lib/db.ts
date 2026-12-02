@@ -555,14 +555,20 @@ export const db = {
     }
     this.save('attendance', list);
 
-    if (record.status === 'present' || record.status === 'makeup') {
+    if (record.status === 'present' || record.status === 'absent' || record.status === 'makeup') {
       const packages = this.get<Package>('packages');
       const students = this.get<Student>('students');
+      const sortPkgs = (a: Package, b: Package) => {
+        const numA = a.package_number ?? 999999;
+        const numB = b.package_number ?? 999999;
+        if (numA !== numB) return numA - numB;
+        return new Date(a.start_date || 0).getTime() - new Date(b.start_date || 0).getTime();
+      };
 
-      // 1) Find the active non-frozen individual package with remaining classes, sorted by start_date asc
+      // 1) Find the active non-frozen individual paid package with remaining classes
       let targetPkg = packages
-        .filter(p => p.student_id === record.student_id && !p.frozen && p.classes_remaining > 0)
-        .sort((a, b) => new Date(a.start_date).getTime() - new Date(b.start_date).getTime())[0];
+        .filter(p => p.student_id === record.student_id && !p.frozen && p.kind !== 'unbilled' && p.kind !== 'settled' && p.kind !== 'tournament' && p.classes_remaining > 0)
+        .sort(sortPkgs)[0];
 
       // 2) Fallback: if no individual package, look for a sibling package marked as family-shared
       if (!targetPkg) {
@@ -570,16 +576,15 @@ export const db = {
         if (student && student.family_id) {
           const siblingIds = students.filter(s => s.family_id === student.family_id).map(s => s.id);
           targetPkg = packages
-            .filter(p => siblingIds.includes(p.student_id) && p.is_family_shared && !p.frozen && p.classes_remaining > 0)
-            .sort((a, b) => new Date(a.start_date).getTime() - new Date(b.start_date).getTime())[0];
+            .filter(p => siblingIds.includes(p.student_id) && p.is_family_shared && !p.frozen && p.kind !== 'unbilled' && p.kind !== 'settled' && p.kind !== 'tournament' && p.classes_remaining > 0)
+            .sort(sortPkgs)[0];
         }
       }
 
       const beforePkg = targetPkg ? { ...targetPkg } : null;
+      const decrementVal = record.duration !== undefined && record.duration !== null ? Math.max(0, record.duration) : 1;
 
-      if (targetPkg) {
-        // Decrement class remaining by 1 unit per session
-        const decrementVal = 1;
+      if (targetPkg && decrementVal > 0) {
         targetPkg.classes_remaining = Math.max(targetPkg.classes_remaining - decrementVal, 0);
         this.save('packages', packages);
         this.logAudit('package_decrement_trigger', 'packages', beforePkg, targetPkg);
@@ -609,12 +614,10 @@ export const db = {
           delete student.flags.low_package;
         }
 
-        // 3) Recalculate unpaid classes and values (including present, makeup; excluding absent/informed)
-        const allStudentAtt = list.filter(a => a.student_id === record.student_id && ['present', 'makeup'].includes(a.status));
-        const totalAttended = allStudentAtt.length;
-
-        const totalPurchased = studentPkgs.reduce((sum, p) => sum + p.classes_total + (p.bonus_classes || 0), 0);
-        const unpaidClasses = Math.max(0, totalAttended - totalPurchased);
+        // 3) Compute unpaid classes from unbilled packages (without overwriting historical Zoho balances)
+        const unpaidClasses = studentPkgs
+          .filter(p => p.kind === 'unbilled')
+          .reduce((sum, p) => sum + Math.abs(Math.min(p.classes_remaining, 0)), 0);
 
         // Compute student rate based on sum of paid and bonus classes
         let studentRate = 125;

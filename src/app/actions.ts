@@ -1082,20 +1082,40 @@ export async function updateEnquiryStageDB(id: string, stage: string) {
     data: { stage: stage.toLowerCase().replace(' ', '_') }
   });
 }
-export async function updateStudentFlags(studentId: string, pkgId?: string, updatedRemaining?: number, skipSiblings = false) {
-  // 1. Fetch all non-frozen, non-unbilled packages for the student or family siblings if family shared
+function getAttendanceDeduction(status: string | null | undefined, duration?: number | null): number {
+  if (!status) return 0;
+  if (status === 'present' || status === 'absent' || status === 'makeup') {
+    return duration !== null && duration !== undefined ? Math.max(0, duration) : 1;
+  }
+  return 0;
+}
+
+function sortPackagesForConsumption<T extends { id: string; package_number: number | null; start_date: Date | null; kind: string | null }>(pkgs: T[]): T[] {
+  const kindOrder: Record<string, number> = { 'new': 1, 'settled': 2, 'renewal': 3, 'tournament': 4 };
+  return [...pkgs].sort((a, b) => {
+    const numA = a.package_number ?? 999999;
+    const numB = b.package_number ?? 999999;
+    if (numA !== numB) return numA - numB;
+    const dateA = a.start_date ? new Date(a.start_date).getTime() : 0;
+    const dateB = b.start_date ? new Date(b.start_date).getTime() : 0;
+    if (dateA !== dateB) return dateA - dateB;
+    const orderA = kindOrder[a.kind || ''] || 99;
+    const orderB = kindOrder[b.kind || ''] || 99;
+    if (orderA !== orderB) return orderA - orderB;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+async function applyAttendanceDelta(studentId: string, delta: number, attendanceDate?: Date, actorId?: string | null) {
+  if (delta === 0) return;
+
   const student = await prisma.student.findUnique({
     where: { id: studentId },
     include: { family: { include: { students: true } } }
   });
   if (!student) return;
 
-  // Find all sibling student IDs if family exists
   const studentIds = student.family ? student.family.students.map(s => s.id) : [studentId];
-
-  // Retrieve packages:
-  // - Packages owned directly by this student
-  // - OR family shared packages owned by siblings
   const allPkgs = await prisma.package.findMany({
     where: {
       OR: [
@@ -1103,142 +1123,154 @@ export async function updateStudentFlags(studentId: string, pkgId?: string, upda
         { student_id: { in: studentIds }, is_family_shared: true }
       ],
       frozen: false
-    },
-    orderBy: { start_date: 'asc' }
+    }
   });
 
-  // Separate packages:
-  // - Paid packages (new, renewal, tournament, completed, settled)
-  // - Unbilled packages (arrears tracking)
-  const paidPkgs = allPkgs.filter(p => p.kind !== 'unbilled');
-  const unbilledPkgs = allPkgs.filter(p => p.kind === 'unbilled');
+  const paidPkgs = sortPackagesForConsumption(
+    allPkgs.filter(p => p.kind !== 'unbilled' && p.kind !== 'settled' && p.kind !== 'tournament')
+  );
+  const unbilledPkgs = sortPackagesForConsumption(
+    allPkgs.filter(p => p.kind === 'unbilled' && p.student_id === studentId)
+  );
+  const effectiveDate = attendanceDate || new Date();
 
-  // Sort paidPkgs stably by start_date asc, then by kind order, and break ties with ID localeCompare to ensure stability.
-  const kindOrder: Record<string, number> = { 'new': 1, 'settled': 2, 'renewal': 3, 'tournament': 4 };
-  paidPkgs.sort((a, b) => {
-    const dateA = a.start_date ? new Date(a.start_date).getTime() : 0;
-    const dateB = b.start_date ? new Date(b.start_date).getTime() : 0;
-    if (dateA !== dateB) {
-      return dateA - dateB;
-    }
-    const orderA = kindOrder[a.kind || ''] || 99;
-    const orderB = kindOrder[b.kind || ''] || 99;
-    if (orderA !== orderB) {
-      return orderA - orderB;
-    }
-    return a.id.localeCompare(b.id);
-  });
-
-  // Reset paid packages to their full initial entitlement
-  // Note: settled packages represent resolved arrears and have 0 available entitlement of their own (they are debited from the subsequent package)
-  for (const p of paidPkgs) {
-    if (p.kind === 'settled') {
-      p.classes_remaining = 0;
-    } else {
-      const initialEntitlement = p.classes_total + (p.bonus_classes || 0);
-      p.classes_remaining = initialEntitlement;
-    }
-  }
-
-  // 2. Fetch all attendance logs for the student AND all siblings (excluding absent)
-  const siblingAtts = await prisma.attendance.findMany({
-    where: {
-      student_id: { in: studentIds },
-      status: { in: ['present', 'makeup'] }
-    },
-    orderBy: { date: 'asc' }
-  });
-
-  // Chronologically consume from packages:
-  // For each attendance record, find the oldest eligible package with classes remaining and deduct from it.
-  let primaryDeficit = 0;
-  const packageClosingDates: Record<string, Date> = {};
-
-  for (const att of siblingAtts) {
-    let amountToDeduct = 1;
-    const isPrimary = att.student_id === studentId;
-
-    // Try to deduct from eligible packages
+  if (delta > 0) {
+    let remaining = delta;
     for (const p of paidPkgs) {
-      if (amountToDeduct <= 0) break;
+      if (remaining <= 0) break;
       if (p.classes_remaining <= 0) continue;
 
-      // Eligibility check:
-      // - Primary student can deduct from any package they have access to (both private and shared)
-      // - Sibling can ONLY deduct from shared packages
-      const isEligible = isPrimary || p.is_family_shared;
-
-      if (isEligible) {
-        const deduct = Math.min(p.classes_remaining, amountToDeduct);
-        p.classes_remaining -= deduct;
-        amountToDeduct -= deduct;
-        if (p.classes_remaining === 0) {
-          packageClosingDates[p.id] = new Date(att.date);
-        }
-      }
-    }
-
-    // If there is still a deduction left, it becomes an unbilled deficit
-    if (amountToDeduct > 0 && isPrimary) {
-      primaryDeficit += amountToDeduct;
-    }
-  }
-
-  // 4. Update the paid packages in the database
-  // We keep the original package kind (New/Renewal/Tournament) and only update classes_remaining.
-  // We dynamically stamp ended_at to the closing class date if classes_remaining is 0, and clear it to null if balance becomes > 0.
-  for (const p of paidPkgs) {
-    const shouldBeEnded = p.classes_remaining === 0;
-    const closingDate = packageClosingDates[p.id] || new Date();
-    await prisma.package.update({
-      where: { id: p.id },
-      data: {
-        classes_remaining: p.classes_remaining,
-        ended_at: shouldBeEnded ? (p.ended_at || closingDate) : null
-      }
-    });
-  }
-
-  // 5. Handle unbilled overflow for the primary student
-  if (primaryDeficit > 0) {
-    const existingUnbilled = unbilledPkgs[0];
-    if (existingUnbilled) {
+      const deduct = Math.min(p.classes_remaining, remaining);
+      const newRem = p.classes_remaining - deduct;
+      const newEnded = newRem === 0 ? (p.ended_at || effectiveDate) : null;
       await prisma.package.update({
-        where: { id: existingUnbilled.id },
-        data: { classes_remaining: -primaryDeficit }
-      });
-    } else {
-      const existingPkgsCount = await prisma.package.count({ where: { student_id: studentId } });
-      await prisma.package.create({
+        where: { id: p.id },
         data: {
-          student_id: studentId,
-          classes_total: 0,
-          classes_remaining: -primaryDeficit,
-          kind: 'unbilled',
-          start_date: new Date(),
-          first_class_date: new Date(),
-          package_number: existingPkgsCount + 1
+          classes_remaining: newRem,
+          first_class_date: p.first_class_date || effectiveDate,
+          ended_at: newEnded
         }
       });
+      await logAuditDB(
+        actorId ?? null,
+        'UPDATE_PACKAGE_BALANCE',
+        'package',
+        { package_id: p.id, student_id: p.student_id, package_number: p.package_number, kind: p.kind, classes_remaining: p.classes_remaining, ended_at: p.ended_at },
+        { package_id: p.id, student_id: p.student_id, package_number: p.package_number, kind: p.kind, classes_remaining: newRem, ended_at: newEnded, delta: -deduct }
+      );
+      remaining -= deduct;
+    }
+
+    if (remaining > 0) {
+      const existingUnbilled = unbilledPkgs[0];
+      if (existingUnbilled) {
+        const newRem = existingUnbilled.classes_remaining - remaining;
+        await prisma.package.update({
+          where: { id: existingUnbilled.id },
+          data: { classes_remaining: newRem }
+        });
+        await logAuditDB(
+          actorId ?? null,
+          'UPDATE_PACKAGE_BALANCE',
+          'package',
+          { package_id: existingUnbilled.id, student_id: studentId, package_number: existingUnbilled.package_number, kind: 'unbilled', classes_remaining: existingUnbilled.classes_remaining },
+          { package_id: existingUnbilled.id, student_id: studentId, package_number: existingUnbilled.package_number, kind: 'unbilled', classes_remaining: newRem, delta: -remaining }
+        );
+      } else {
+        const maxPkg = await prisma.package.aggregate({
+          where: { student_id: studentId },
+          _max: { package_number: true }
+        });
+        const createdUnbilled = await prisma.package.create({
+          data: {
+            student_id: studentId,
+            classes_total: 0,
+            classes_remaining: -remaining,
+            kind: 'unbilled',
+            start_date: effectiveDate,
+            first_class_date: effectiveDate,
+            package_number: (maxPkg._max.package_number || 0) + 1
+          }
+        });
+        await logAuditDB(
+          actorId ?? null,
+          'CREATE_UNBILLED_PACKAGE',
+          'package',
+          null,
+          { package_id: createdUnbilled.id, student_id: studentId, package_number: createdUnbilled.package_number, kind: 'unbilled', classes_remaining: createdUnbilled.classes_remaining, delta: -remaining }
+        );
+      }
     }
   } else {
+    let refund = Math.abs(delta);
     for (const up of unbilledPkgs) {
+      if (refund <= 0) break;
+      if (up.classes_remaining >= 0) continue;
+
+      const owe = Math.abs(up.classes_remaining);
+      const payBack = Math.min(owe, refund);
+      const newRem = up.classes_remaining + payBack;
       await prisma.package.update({
         where: { id: up.id },
-        data: { classes_remaining: 0 }
+        data: { classes_remaining: newRem }
       });
+      await logAuditDB(
+        actorId ?? null,
+        'UPDATE_PACKAGE_BALANCE',
+        'package',
+        { package_id: up.id, student_id: studentId, package_number: up.package_number, kind: 'unbilled', classes_remaining: up.classes_remaining },
+        { package_id: up.id, student_id: studentId, package_number: up.package_number, kind: 'unbilled', classes_remaining: newRem, delta: +payBack }
+      );
+      refund -= payBack;
+    }
+
+    for (let i = paidPkgs.length - 1; i >= 0 && refund > 0; i--) {
+      const p = paidPkgs[i];
+      const maxCap = p.classes_total + (p.bonus_classes || 0);
+      const room = Math.max(0, maxCap - p.classes_remaining);
+      if (room <= 0) continue;
+
+      const addBack = Math.min(room, refund);
+      const newRem = p.classes_remaining + addBack;
+      const newEnded = newRem > 0 ? null : p.ended_at;
+      await prisma.package.update({
+        where: { id: p.id },
+        data: {
+          classes_remaining: newRem,
+          ended_at: newEnded
+        }
+      });
+      await logAuditDB(
+        actorId ?? null,
+        'UPDATE_PACKAGE_BALANCE',
+        'package',
+        { package_id: p.id, student_id: p.student_id, package_number: p.package_number, kind: p.kind, classes_remaining: p.classes_remaining, ended_at: p.ended_at },
+        { package_id: p.id, student_id: p.student_id, package_number: p.package_number, kind: p.kind, classes_remaining: newRem, ended_at: newEnded, delta: +addBack }
+      );
+      refund -= addBack;
     }
   }
+}
 
-  // 6. Update student flags and metrics
+export async function updateStudentFlags(studentId: string, pkgId?: string, updatedRemaining?: number, skipSiblings = false) {
+  const student = await prisma.student.findUnique({
+    where: { id: studentId },
+    include: { family: { include: { students: true } } }
+  });
+  if (!student) return;
+
+  // Refresh student flags & last_attended from current package balances without overwriting historical package balances
   const updatedPkgs = await prisma.package.findMany({
     where: { student_id: studentId, frozen: false }
   });
 
-  const activePaidPkgs = updatedPkgs.filter(p => p.kind !== 'unbilled' && p.kind !== 'settled');
+  const activePaidPkgs = sortPackagesForConsumption(
+    updatedPkgs.filter(p => p.kind !== 'unbilled' && p.kind !== 'settled' && p.kind !== 'tournament')
+  );
   const totalRemaining = activePaidPkgs.reduce((sum, p) => sum + p.classes_remaining, 0);
-
-  const unpaidClasses = primaryDeficit;
+  const unpaidClasses = updatedPkgs
+    .filter(p => p.kind === 'unbilled')
+    .reduce((sum, p) => sum + Math.abs(Math.min(p.classes_remaining, 0)), 0);
 
   // Compute student rate
   let studentRate = 125;
@@ -1246,13 +1278,15 @@ export async function updateStudentFlags(studentId: string, pkgId?: string, upda
   if (lastPkg) {
     const invoice = await prisma.invoice.findFirst({ where: { package_id: lastPkg.id } });
     const totalClasses = lastPkg.classes_total + (lastPkg.bonus_classes || 0);
-    if (invoice && invoice.amount) {
-      studentRate = Math.round(Number(invoice.amount) / totalClasses);
-    } else if (lastPkg.tier_id) {
-      const tier = await prisma.tier.findUnique({ where: { id: lastPkg.tier_id } });
-      if (tier && tier.price) {
-        const discount = lastPkg.discount_pct ? Number(lastPkg.discount_pct) : 0;
-        studentRate = Math.round(Number(tier.price) * (1 - discount / 100) / totalClasses);
+    if (totalClasses > 0) {
+      if (invoice && invoice.amount) {
+        studentRate = Math.round(Number(invoice.amount) / totalClasses);
+      } else if (lastPkg.tier_id) {
+        const tier = await prisma.tier.findUnique({ where: { id: lastPkg.tier_id } });
+        if (tier && tier.price) {
+          const discount = lastPkg.discount_pct ? Number(lastPkg.discount_pct) : 0;
+          studentRate = Math.round(Number(tier.price) * (1 - discount / 100) / totalClasses);
+        }
       }
     }
   }
@@ -1311,7 +1345,7 @@ export async function updateStudentFlags(studentId: string, pkgId?: string, upda
   }
 }
 
-export async function logAttendance(studentId: string, status: string | null, coachId: string, slotId?: string, duration: number = 1, customDateStr?: string, topic?: string) {
+export async function logAttendance(studentId: string, status: string | null, coachId: string, slotId?: string, duration: number = 1, customDateStr?: string, topic?: string, note?: string) {
   const session = await verifySession();
   if (session.user.role !== 'owner' && session.user.role !== 'coach' && session.user.role !== 'front_desk') {
     throw new Error("Unauthorized");
@@ -1360,6 +1394,7 @@ export async function logAttendance(studentId: string, status: string | null, co
           data: { status: 'scheduled' }
         }).catch(err => console.warn("Failed to revert matching class session to scheduled:", err));
       }
+      await applyAttendanceDelta(studentId, -getAttendanceDeduction(existing.status, existing.duration), existing.date, session.user.id);
       await updateStudentFlags(studentId);
       await logAuditDB(session.user.id, 'DELETE_ATTENDANCE', 'attendance', existing, null);
       return deletedRecord;
@@ -1379,8 +1414,10 @@ export async function logAttendance(studentId: string, status: string | null, co
 
     const updated = await prisma.attendance.update({
       where: { id: existing.id },
-      data: { status, duration, topic: topic !== undefined ? topic : existing.topic }
+      data: { status, duration, topic: topic !== undefined ? topic : existing.topic, ...(note !== undefined ? { note } : {}) }
     });
+    const delta = getAttendanceDeduction(status, duration) - getAttendanceDeduction(oldStatus, oldDuration);
+    await applyAttendanceDelta(studentId, delta, targetDateMidnight, session.user.id);
     await updateStudentFlags(studentId);
     await logAuditDB(session.user.id, 'UPDATE_ATTENDANCE', 'attendance', { status: oldStatus, duration: oldDuration }, updated);
     return updated;
@@ -1396,7 +1433,8 @@ export async function logAttendance(studentId: string, status: string | null, co
       slot_id: slotId || null,
       date: targetDateMidnight,
       duration: duration,
-      topic: topic || null
+      topic: topic || null,
+      note: note || null
     }
   });
 
@@ -1413,6 +1451,7 @@ export async function logAttendance(studentId: string, status: string | null, co
     }).catch(err => console.warn("Failed to mark class session completed:", err));
   }
   await logAuditDB(session.user.id, 'CREATE_ATTENDANCE', 'attendance', null, newRecord);
+  await applyAttendanceDelta(studentId, getAttendanceDeduction(status, duration), targetDateMidnight, session.user.id);
   await updateStudentFlags(studentId);
   return newRecord;
 }
@@ -2241,6 +2280,7 @@ export async function deleteAttendanceDB(id: string) {
   });
   await logAuditDB(session.user.id, 'DELETE_ATTENDANCE_REGISTER', 'attendance', before, null);
   if (before?.student_id) {
+    await applyAttendanceDelta(before.student_id, -getAttendanceDeduction(before.status, before.duration), before.date, session.user.id);
     await updateStudentFlags(before.student_id);
   }
   return deleted;
@@ -2258,6 +2298,8 @@ export async function updateAttendanceDB(id: string, status: string) {
   });
   await logAuditDB(session.user.id, 'UPDATE_ATTENDANCE_REGISTER', 'attendance', before, updated);
   if (updated?.student_id) {
+    const delta = getAttendanceDeduction(status, before?.duration) - getAttendanceDeduction(before?.status, before?.duration);
+    await applyAttendanceDelta(updated.student_id, delta, updated.date, session.user.id);
     await updateStudentFlags(updated.student_id);
   }
   return updated;

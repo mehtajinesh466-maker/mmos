@@ -46,7 +46,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
   // Local markings state to dynamically update counters
   const [markings, setMarkings] = useState<{ [key: string]: 'present' | 'absent' | 'makeup' | null }>({});
   const [billedHours, setBilledHours] = useState<Record<string, number>>({});
-  const [classTopic, setClassTopic] = useState<string>('Opening principles');
+  const [classTopic, setClassTopic] = useState<string>('');
   const [isOnline, setIsOnline] = useState<boolean>(db.isOnline());
   const [saveStatus, setSaveStatus] = useState<string>('');
 
@@ -149,7 +149,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
     if (existingAtt && existingAtt.topic) {
       setClassTopic(existingAtt.topic);
     } else {
-      setClassTopic('Opening principles');
+      setClassTopic('');
     }
   }, [expandedSlots, selectedDate, attendance]);
 
@@ -335,11 +335,15 @@ export const Attendance: React.FC<AttendanceProps> = ({
 
   const getCentreName = (centreId: string) => {
     const match = centres.find(c => c.id === centreId);
-    return match ? match.name : (centreId === 'c-2' || centreId === 'JLT' ? 'JLT' : 'Bay Avenue');
+    if (match) return match.name;
+    if (centreId === 'c-2' || centreId === 'JLT' || centreId === '35156c9d-12c9-4ef8-b4f2-a5fbf02eae70') return 'JLT';
+    if (centreId === 'c-1' || centreId === 'Bay Avenue' || centreId === '49e0866b-e6a7-4a3b-95dc-512eed68d23f') return 'Bay Avenue';
+    return 'Unknown Centre';
   };
 
   const handleMarkStatus = (slotId: string, studentId: string, status: 'present' | 'absent' | 'makeup' | 'informed') => {
     // Block marking if the selected date is in the future
+    let backdateNote = '';
     if (selectedDate) {
       const today = new Date();
       const [ty, tm, td] = [today.getFullYear(), today.getMonth() + 1, today.getDate()];
@@ -350,6 +354,17 @@ export const Attendance: React.FC<AttendanceProps> = ({
         setSaveStatus(`❌ Error: Cannot log attendance for a future date (${selectedDate}).`);
         setTimeout(() => setSaveStatus(''), 5000);
         return;
+      }
+      if (attVal < todayVal && !hasExisting && slotMarkings.length > 0) {
+        const reason = window.prompt(
+          `⚠️ Backdating Warning: You are logging attendance for a past date (${selectedDate}).\nPlease enter a reason to confirm backdating:`
+        );
+        if (!reason || !reason.trim()) {
+          setSaveStatus('❌ Backdated attendance cancelled (a reason is required).');
+          setTimeout(() => setSaveStatus(''), 4000);
+          return;
+        }
+        backdateNote = `Backdated (${selectedDate}): ${reason.trim()}`;
       }
     }
 
@@ -391,6 +406,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
       key.startsWith(slotId) && markings[key] !== null && rosterStudentIds.has(key.substring(slotId.length + 1))
     );
     // Ensure the attendance date is not in the future compared to today's local date
+    let backdateNote = '';
     if (selectedDate) {
       const today = new Date();
       const [ty, tm, td] = [today.getFullYear(), today.getMonth() + 1, today.getDate()];
@@ -401,6 +417,17 @@ export const Attendance: React.FC<AttendanceProps> = ({
         setSaveStatus(`❌ Error: Cannot log attendance for a future date (${selectedDate}).`);
         setTimeout(() => setSaveStatus(''), 5000);
         return;
+      }
+      if (attVal < todayVal && !hasExisting && slotMarkings.length > 0) {
+        const reason = window.prompt(
+          `⚠️ Backdating Warning: You are logging attendance for a past date (${selectedDate}).\nPlease enter a reason to confirm backdating:`
+        );
+        if (!reason || !reason.trim()) {
+          setSaveStatus('❌ Backdated attendance cancelled (a reason is required).');
+          setTimeout(() => setSaveStatus(''), 4000);
+          return;
+        }
+        backdateNote = `Backdated (${selectedDate}): ${reason.trim()}`;
       }
     }
 
@@ -447,14 +474,14 @@ export const Attendance: React.FC<AttendanceProps> = ({
           date: selectedDate,
           status: status,
           topic: classTopic,
-          note: '',
+          note: backdateNote,
           duration: duration,
           created_at: new Date().toISOString(),
         };
 
         if (isOnline) {
           db.processAttendanceRecord(record);
-          const result = await logAttendance(record.student_id, record.status, record.coach_id, record.slot_id || undefined, duration, selectedDate, classTopic);
+          const result = await logAttendance(record.student_id, record.status, record.coach_id, record.slot_id || undefined, duration, selectedDate, classTopic, backdateNote || undefined);
           // logAttendance returns null when status is null (deletion), an existing record
           // unchanged when nothing changed, or the created/updated record otherwise.
           // We detect a NEW record by checking whether its created_at === updated_at (Prisma
