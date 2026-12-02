@@ -558,16 +558,24 @@ export async function syncDatabaseToClient() {
     console.error("Custom ID self-healing migration failed:", migErr);
   }
 
-  // Database Self-Healing Migration for Package Numbers
+  // Database Self-Healing Migration for Package Numbers (only assign when missing)
   try {
     const allStudents = await prisma.student.findMany({
       include: { packages: true }
     });
     const pkgsToUpdate = [];
     for (const s of allStudents) {
+      const hasMissingPkgNo = s.packages.some(p => p.package_number === null || p.package_number === undefined);
+      if (!hasMissingPkgNo) continue;
+
       const sorted = [...s.packages].sort((a, b) => {
-        const dateA = a.start_date ? new Date(a.start_date).getTime() : 0;
-        const dateB = b.start_date ? new Date(b.start_date).getTime() : 0;
+        if (a.package_number != null && b.package_number != null) {
+          return a.package_number - b.package_number;
+        }
+        if (a.package_number != null) return -1;
+        if (b.package_number != null) return 1;
+        const dateA = a.start_date ? new Date(a.start_date).getTime() : Number.MAX_SAFE_INTEGER;
+        const dateB = b.start_date ? new Date(b.start_date).getTime() : Number.MAX_SAFE_INTEGER;
         if (dateA !== dateB) return dateA - dateB;
         return a.id.localeCompare(b.id);
       });
@@ -595,16 +603,23 @@ export async function syncDatabaseToClient() {
 
   // Database Self-Healing Migration for Class Sessions (for existing enrollments)
   try {
-    const allEnrollments = await prisma.enrollment.findMany();
-    for (const en of allEnrollments) {
-      const hasSessions = await prisma.classSession.count({
-        where: { student_id: en.student_id, slot_id: en.slot_id }
-      });
-      if (hasSessions === 0) {
-        await generateSessionsForEnrollment(en.student_id, en.slot_id, 12).catch(err => 
-          console.warn("Failed backfill for enrollment:", en.id, err)
-        );
-      }
+    const [allEnrollments, existingPairs] = await Promise.all([
+      prisma.enrollment.findMany({ select: { id: true, student_id: true, slot_id: true } }),
+      prisma.classSession.findMany({
+        select: { student_id: true, slot_id: true },
+        distinct: ['student_id', 'slot_id']
+      })
+    ]);
+    const hasSessionSet = new Set(existingPairs.map(p => `${p.student_id}|${p.slot_id}`));
+    const missing = allEnrollments.filter(en => !hasSessionSet.has(`${en.student_id}|${en.slot_id}`));
+    if (missing.length > 0) {
+      await Promise.all(
+        missing.slice(0, 25).map(en =>
+          generateSessionsForEnrollment(en.student_id, en.slot_id, 12).catch(err =>
+            console.warn("Failed backfill for enrollment:", en.id, err)
+          )
+        )
+      );
     }
   } catch (sessMigErr) {
     console.error("ClassSession self-healing backfill failed:", sessMigErr);

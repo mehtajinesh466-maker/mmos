@@ -141,12 +141,17 @@ export const PackageRegister: React.FC<PackageRegisterProps> = ({ currentUser, a
         .filter(a => a.student_id === s.id && a.status === 'present')
         .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-      // Get all student's packages sorted by start_date asc (including settled), stably using ID fallback
+      // Get all student's packages sorted by package_number asc, then start_date asc, then id
       const studentPkgs = packages
         .filter(p => p.student_id === s.id)
-        .sort((a, b) => {
-          const dateA = a.start_date ? new Date(a.start_date).getTime() : 0;
-          const dateB = b.start_date ? new Date(b.start_date).getTime() : 0;
+        .sort((a: any, b: any) => {
+          if (a.package_number != null && b.package_number != null && a.package_number !== b.package_number) {
+            return a.package_number - b.package_number;
+          }
+          if (a.package_number != null && b.package_number == null) return -1;
+          if (a.package_number == null && b.package_number != null) return 1;
+          const dateA = a.start_date ? new Date(a.start_date).getTime() : Number.MAX_SAFE_INTEGER;
+          const dateB = b.start_date ? new Date(b.start_date).getTime() : Number.MAX_SAFE_INTEGER;
           if (dateA !== dateB) return dateA - dateB;
           return a.id.localeCompare(b.id);
         });
@@ -163,7 +168,7 @@ export const PackageRegister: React.FC<PackageRegisterProps> = ({ currentUser, a
         // Determine paid on date and amount
         const pkgInvoice = invoices.find(inv => inv.package_id === pkg.id);
         const isPaid = pkgInvoice ? pkgInvoice.status === 'paid' : (pkg.kind !== 'unbilled');
-        const paidOnDate = isPaid ? (pkgInvoice?.created_at || pkg.start_date || '2025-01-10') : null;
+        const paidOnDate = isPaid ? (pkg.start_date || pkgInvoice?.created_at || null) : null;
         const paidOn = paidOnDate ? new Date(paidOnDate).toISOString().split('T')[0] : '-';
 
         // Calculate package amount paid
@@ -179,18 +184,24 @@ export const PackageRegister: React.FC<PackageRegisterProps> = ({ currentUser, a
           }
         }
 
-        const paymentMethod = pkgInvoice?.method || (pkg.kind === 'unbilled' ? '-' : 'Online');
+        const paymentMethod = pkgInvoice?.method || '-';
         const ratePerClass = (pkg.classes_total > 0 && amount > 0) ? Math.round(amount / pkg.classes_total) : 0;
 
-        // Map attendances to this package
-        const pkgAtts = studentAtts.slice(attCursor, attCursor + totalEntitlement);
-        attCursor += totalEntitlement;
+        // Map attendances to this package (skip tournaments)
+        const pkgAtts = pkg.kind === 'tournament' || totalEntitlement === 0
+          ? []
+          : studentAtts.slice(attCursor, attCursor + totalEntitlement);
+        if (pkg.kind !== 'tournament' && totalEntitlement > 0) {
+          attCursor += totalEntitlement;
+        }
 
-        const dynamicFirstClass = pkgAtts.length > 0 ? new Date(pkgAtts[0].date).toISOString().split('T')[0] : (pkg.start_date ? new Date(pkg.start_date).toISOString().split('T')[0] : '-');
+        const dynamicFirstClass = used > 0 && pkgAtts.length > 0
+          ? new Date(pkgAtts[0].date).toISOString().split('T')[0]
+          : '-';
         const firstClass = pkg.first_class_date ? new Date(pkg.first_class_date).toISOString().split('T')[0] : dynamicFirstClass;
 
         let ended = '-';
-        if (pkg.classes_remaining === 0) {
+        if (pkg.kind !== 'tournament' && totalEntitlement > 0 && pkg.classes_remaining === 0) {
           if (pkg.ended_at) {
             ended = new Date(pkg.ended_at).toISOString().split('T')[0];
           } else if (pkgAtts.length > 0) {

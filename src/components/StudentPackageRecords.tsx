@@ -58,10 +58,10 @@ export const StudentPackageRecords: React.FC<StudentPackageRecordsProps> = ({
   const handleFullRefresh = async () => {
     setIsSyncing(true);
     try {
+      const fresh = await syncDatabaseToClient();
       Object.keys(localStorage)
         .filter(k => k.startsWith('mmos_') && k !== 'mmos_active_user_id')
         .forEach(k => localStorage.removeItem(k));
-      const fresh = await syncDatabaseToClient();
       db.syncFromNeon(fresh);
       loadData();
     } catch (e) {
@@ -73,7 +73,6 @@ export const StudentPackageRecords: React.FC<StudentPackageRecordsProps> = ({
 
   useEffect(() => {
     loadData();
-    handleFullRefresh();
     window.addEventListener('db-synced', loadData);
     return () => window.removeEventListener('db-synced', loadData);
   }, []);
