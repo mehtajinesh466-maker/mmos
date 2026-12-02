@@ -46,11 +46,12 @@ export const ReportsCentre: React.FC<ReportsCentreProps> = ({ currentUser }) => 
     },
     {
       title: 'Student',
-      count: '4 reports',
+      count: '5 reports',
       icon: '🎓',
       badgeColor: 'bg-slate-100 text-slate-800 border-slate-200',
       badgeLabel: 'STUDENT',
       reports: [
+        { id: 'student-package-records', title: 'Student Package Records', desc: 'Special report: Summary, Chase List, All Students & Finished Packages (.xlsx)', path: '/student-package-records' },
         { id: 'student-class-usage', title: 'Student Class Usage', desc: 'On-demand class usage, remaining balance & 20% renewal triggers' },
         { id: 'package-utilisation', title: 'Package Utilisation', desc: 'Detailed per-student package burn down', path: '/package-report' },
         { id: 'progress-report', title: 'Progress Report', desc: 'Student skill progress and mastery logs', path: '/progress-report' },

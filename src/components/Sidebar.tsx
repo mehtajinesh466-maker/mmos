@@ -82,6 +82,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       sections.push({
         title: 'REPORTS',
         items: [
+          { id: 'student_package_records', path: '/student-package-records', label: 'Student Package Records', glyph: '★' },
           { id: 'reports_centre', path: '/reports-centre', label: 'Reports Centre', glyph: '📤' },
           { id: 'explorer', path: '/explorer', label: 'Explorer', glyph: '◎' },
           { id: 'report_builder', path: '/analytics?tab=builder', label: 'Report Builder', glyph: '✚' },
@@ -131,6 +132,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       sections.push({
         title: 'REPORTS',
         items: [
+          { id: 'student_package_records', path: '/student-package-records', label: 'Student Package Records', glyph: '★' },
           { id: 'package_report', path: '/package-report', label: 'Package Utilisation', glyph: '▦' },
           { id: 'progress_report', path: '/progress-report', label: 'Progress Report', glyph: '◔' }
         ]

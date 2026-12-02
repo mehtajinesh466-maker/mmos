@@ -31,6 +31,7 @@ export default withAuth(
       "/student-dashboard": ["owner", "front_desk", "coach", "parent"],
       "/progress-report": ["owner", "front_desk", "coach", "parent"],
       "/package-report": ["owner", "front_desk", "coach", "parent"],
+      "/student-package-records": ["owner", "front_desk"],
       "/audit": ["owner"],
     };
 

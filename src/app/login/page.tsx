@@ -25,7 +25,9 @@ export default function LoginPage() {
       if (res?.error) {
         setError('Invalid email or password');
       } else {
-        localStorage.removeItem("mmos_active_role");
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith('mmos_'))
+          .forEach((k) => localStorage.removeItem(k));
         router.push('/');
         router.refresh();
       }
