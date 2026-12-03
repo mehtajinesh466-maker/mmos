@@ -1846,7 +1846,7 @@ export default function ExecutivePage() {
       )}
 
       <div className="text-[10px] text-muted-custom text-center pt-2">
-        ◆ Live data · {filteredStudents.length} students · {packages.length} packages · 12 Jul 2026.
+        ◆ Live data · {filteredStudents.length} students · {packages.length} packages · {new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}.
       </div>
 
     </div>

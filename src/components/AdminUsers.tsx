@@ -12,10 +12,26 @@ import {
 
 interface AdminUsersProps {
   currentUser: User;
+  activeCentre?: string;
 }
 
-export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser }) => {
+export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser, activeCentre = 'All' }) => {
   const [tab, setTab] = useState<'centres' | 'coaches' | 'users'>('coaches');
+  const [centreFilter, setCentreFilter] = useState<string>(activeCentre);
+  const [coachSearch, setCoachSearch] = useState('');
+  const [coachSort, setCoachSort] = useState<{ key: 'name' | 'centre' | 'students' | 'engaged' | 'cls30d' | 'runRate'; dir: 'asc' | 'desc' }>({ key: 'name', dir: 'asc' });
+
+  const [centreSearch, setCentreSearch] = useState('');
+  const [centreStatusFilter, setCentreStatusFilter] = useState<'All' | 'Live' | 'Planned'>('All');
+  const [centreSort, setCentreSort] = useState<{ key: 'name' | 'status' | 'students' | 'active' | 'runRate'; dir: 'asc' | 'desc' }>({ key: 'name', dir: 'asc' });
+
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<string>('All');
+  const [userSort, setUserSort] = useState<{ key: 'name' | 'email' | 'role' | 'centre'; dir: 'asc' | 'desc' }>({ key: 'name', dir: 'asc' });
+
+  useEffect(() => {
+    setCentreFilter(activeCentre || 'All');
+  }, [activeCentre]);
   const [coaches, setCoaches] = useState<Coach[]>([]);
   const [centres, setCentres] = useState<Centre[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
@@ -110,7 +126,72 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser }) => {
     });
   }, [centres, students]);
 
-  const getCentreName = (id: string) => centres.find(c => c.id === id)?.name || '—';
+  const getCentreName = (id?: string | null) => centres.find(c => c.id === id)?.name || 'All / Unassigned';
+
+  const toggleCoachSort = (key: typeof coachSort.key) => {
+    setCoachSort(prev => prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' });
+  };
+  const toggleCentreSort = (key: typeof centreSort.key) => {
+    setCentreSort(prev => prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' });
+  };
+  const toggleUserSort = (key: typeof userSort.key) => {
+    setUserSort(prev => prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' });
+  };
+
+  const filteredCoaches = useMemo(() => {
+    const list = coaches.filter(ch => {
+      if (centreFilter !== 'All' && ch.centre_id !== centreFilter) return false;
+      if (coachSearch.trim() && !ch.name.toLowerCase().includes(coachSearch.toLowerCase())) return false;
+      return true;
+    });
+    const mult = coachSort.dir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      const sa = coachStats.find(s => s.coachId === a.id) || { students: 0, engaged: 0, cls30d: 0, runRate: 0 };
+      const sb = coachStats.find(s => s.coachId === b.id) || { students: 0, engaged: 0, cls30d: 0, runRate: 0 };
+      if (coachSort.key === 'name') return a.name.localeCompare(b.name) * mult;
+      if (coachSort.key === 'centre') return getCentreName(a.centre_id).localeCompare(getCentreName(b.centre_id)) * mult;
+      return ((sa[coachSort.key] || 0) - (sb[coachSort.key] || 0)) * mult;
+    });
+  }, [coaches, centreFilter, coachSearch, coachSort, coachStats, centres]);
+
+  const filteredCentres = useMemo(() => {
+    const list = centres.filter(c => {
+      if (centreFilter !== 'All' && c.id !== centreFilter) return false;
+      const isLive = c.status === 'active' || c.status === 'live';
+      if (centreStatusFilter === 'Live' && !isLive) return false;
+      if (centreStatusFilter === 'Planned' && isLive) return false;
+      if (centreSearch.trim() && !c.name.toLowerCase().includes(centreSearch.toLowerCase())) return false;
+      return true;
+    });
+    const mult = centreSort.dir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      const sa = centreStats.find(s => s.centreId === a.id) || { students: 0, active: 0, runRate: 0 };
+      const sb = centreStats.find(s => s.centreId === b.id) || { students: 0, active: 0, runRate: 0 };
+      if (centreSort.key === 'name') return a.name.localeCompare(b.name) * mult;
+      if (centreSort.key === 'status') return String(a.status || '').localeCompare(String(b.status || '')) * mult;
+      return ((sa[centreSort.key] || 0) - (sb[centreSort.key] || 0)) * mult;
+    });
+  }, [centres, centreFilter, centreStatusFilter, centreSearch, centreSort, centreStats]);
+
+  const filteredUsers = useMemo(() => {
+    const list = users.filter(u => {
+      const uCentre = (u as any).centre_id || null;
+      if (centreFilter !== 'All' && uCentre !== centreFilter) return false;
+      if (userRoleFilter !== 'All' && u.role !== userRoleFilter) return false;
+      if (userSearch.trim()) {
+        const q = userSearch.toLowerCase();
+        if (!u.name.toLowerCase().includes(q) && !u.email.toLowerCase().includes(q)) return false;
+      }
+      return true;
+    });
+    const mult = userSort.dir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (userSort.key === 'name') return a.name.localeCompare(b.name) * mult;
+      if (userSort.key === 'email') return a.email.localeCompare(b.email) * mult;
+      if (userSort.key === 'role') return a.role.localeCompare(b.role) * mult;
+      return getCentreName((a as any).centre_id).localeCompare(getCentreName((b as any).centre_id)) * mult;
+    });
+  }, [users, centreFilter, userRoleFilter, userSearch, userSort, centres]);
 
   const formatAED = (n: number) => `AED ${Math.round(n / 1000)}K`;
 
@@ -391,12 +472,44 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser }) => {
 
           {/* Coach roster table */}
           <div className="bg-surface border border-line rounded-[14px] p-6 shadow-sm space-y-4">
-            <div className="flex justify-between items-center">
+            <div className="flex flex-wrap justify-between items-center gap-3">
               <div>
-                <h3 className="text-sm font-bold text-ink">↑ Coach roster</h3>
+                <h3 className="text-sm font-bold text-ink">↑ Coach roster ({filteredCoaches.length})</h3>
                 <p className="text-[10px] text-muted-custom mt-0.5">Counts recompute from the student records on every edit — nothing is cached.</p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Search coach..."
+                  value={coachSearch}
+                  onChange={e => setCoachSearch(e.target.value)}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none focus:border-forest w-40"
+                />
+                <select
+                  value={centreFilter}
+                  onChange={e => setCentreFilter(e.target.value)}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none"
+                >
+                  <option value="All">All Centres</option>
+                  {centres.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <select
+                  value={coachSort.key}
+                  onChange={e => setCoachSort(prev => ({ ...prev, key: e.target.value as any }))}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none"
+                >
+                  <option value="name">Sort: Name</option>
+                  <option value="centre">Sort: Centre</option>
+                  <option value="students">Sort: Students</option>
+                  <option value="runRate">Sort: Run-Rate</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setCoachSort(prev => ({ ...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc' }))}
+                  className="bg-white border border-line text-ink font-bold text-[10px] px-2.5 py-1 rounded-lg hover:bg-canvas cursor-pointer"
+                >
+                  {coachSort.dir === 'asc' ? '↑ Asc' : '↓ Desc'}
+                </button>
                 <button className="bg-white border border-line text-ink font-bold text-[10px] px-3 py-1.5 rounded-lg hover:bg-canvas">↓ Excel</button>
                 <button className="bg-white border border-line text-ink font-bold text-[10px] px-3 py-1.5 rounded-lg hover:bg-canvas">⎙ PDF</button>
               </div>
@@ -407,22 +520,22 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser }) => {
                 <thead>
                   <tr className="border-b border-line">
                     <th className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3 w-12">S.No</th>
-                    <th className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3">Coach</th>
+                    <th onClick={() => toggleCoachSort('name')} className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3 cursor-pointer hover:text-ink select-none">Coach {coachSort.key === 'name' ? (coachSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
                     <th className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3">Rename</th>
-                    <th className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3">Centre</th>
-                    <th className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3">Students</th>
-                    <th className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3">Engaged</th>
-                    <th className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3">Cls 30D</th>
-                    <th className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3">Run-Rate</th>
+                    <th onClick={() => toggleCoachSort('centre')} className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3 cursor-pointer hover:text-ink select-none">Centre {coachSort.key === 'centre' ? (coachSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                    <th onClick={() => toggleCoachSort('students')} className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3 cursor-pointer hover:text-ink select-none">Students {coachSort.key === 'students' ? (coachSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                    <th onClick={() => toggleCoachSort('engaged')} className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3 cursor-pointer hover:text-ink select-none">Engaged {coachSort.key === 'engaged' ? (coachSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                    <th onClick={() => toggleCoachSort('cls30d')} className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3 cursor-pointer hover:text-ink select-none">Cls 30D {coachSort.key === 'cls30d' ? (coachSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                    <th onClick={() => toggleCoachSort('runRate')} className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 px-3 cursor-pointer hover:text-ink select-none">Run-Rate {coachSort.key === 'runRate' ? (coachSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
                     <th className="py-2.5 px-3"></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {coaches.length === 0 ? (
+                  {filteredCoaches.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-8 text-center text-xs text-muted-custom">No coaches found. Add one above.</td>
+                      <td colSpan={9} className="py-8 text-center text-xs text-muted-custom">No coaches match the selected filter.</td>
                     </tr>
-                  ) : coaches.map((coach, idx) => {
+                  ) : filteredCoaches.map((coach, idx) => {
                     const stats = coachStats.find(s => s.coachId === coach.id) || { students: 0, engaged: 0, cls30d: 0, runRate: 0 };
                     const isHighLoad = stats.students > 80;
                     return (
@@ -492,6 +605,45 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser }) => {
               </div>
               <div className="flex gap-2">
                 <button className="bg-white border border-line text-ink font-bold text-[10px] px-3 py-1.5 rounded-lg hover:bg-canvas">↓ Excel</button>
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Search centre..."
+                  value={centreSearch}
+                  onChange={e => setCentreSearch(e.target.value)}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none focus:border-forest w-40"
+                />
+                <select
+                  value={centreStatusFilter}
+                  onChange={e => setCentreStatusFilter(e.target.value as any)}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none"
+                >
+                  <option value="All">All Statuses</option>
+                  <option value="Live">Live</option>
+                  <option value="Planned">Planned</option>
+                </select>
+                <select
+                  value={centreSort.key}
+                  onChange={e => setCentreSort(prev => ({ ...prev, key: e.target.value as any }))}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none"
+                >
+                  <option value="name">Sort: Centre</option>
+                  <option value="status">Sort: Status</option>
+                  <option value="students">Sort: Students</option>
+                  <option value="active">Sort: Active</option>
+                  <option value="runRate">Sort: Run-Rate</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setCentreSort(prev => ({ ...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc' }))}
+                  className="bg-white border border-line text-ink font-bold text-[10px] px-2.5 py-1 rounded-lg hover:bg-canvas cursor-pointer"
+                >
+                  {centreSort.dir === 'asc' ? '↑ Asc' : '↓ Desc'}
+                </button>
+              </div>
+              <div className="flex gap-2">
+                <button className="bg-white border border-line text-ink font-bold text-[10px] px-3 py-1.5 rounded-lg hover:bg-canvas">↓ Excel</button>
                 <button className="bg-white border border-line text-ink font-bold text-[10px] px-3 py-1.5 rounded-lg hover:bg-canvas">⎙ PDF</button>
               </div>
             </div>
@@ -500,22 +652,22 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser }) => {
               <thead>
                 <tr className="border-b border-line">
                   <th className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4 w-12">S.No</th>
-                  <th className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4">Centre</th>
+                  <th onClick={() => toggleCentreSort('name')} className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4 cursor-pointer hover:text-ink select-none">Centre {centreSort.key === 'name' ? (centreSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
                   <th className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4">Code</th>
                   <th className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4">Descriptor</th>
-                  <th className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4">Status</th>
-                  <th className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4">Students</th>
-                  <th className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4">Active</th>
-                  <th className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-2">Run-Rate</th>
+                  <th onClick={() => toggleCentreSort('status')} className="text-left text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4 cursor-pointer hover:text-ink select-none">Status {centreSort.key === 'status' ? (centreSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                  <th onClick={() => toggleCentreSort('students')} className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4 cursor-pointer hover:text-ink select-none">Students {centreSort.key === 'students' ? (centreSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                  <th onClick={() => toggleCentreSort('active')} className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-4 cursor-pointer hover:text-ink select-none">Active {centreSort.key === 'active' ? (centreSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                  <th onClick={() => toggleCentreSort('runRate')} className="text-right text-[9px] font-bold text-muted-custom tracking-widest uppercase py-2.5 pr-2 cursor-pointer hover:text-ink select-none">Run-Rate {centreSort.key === 'runRate' ? (centreSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
                   <th className="py-2.5 px-2"></th>
                 </tr>
               </thead>
               <tbody>
-                {centres.length === 0 ? (
+                {filteredCentres.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-8 text-center text-xs text-muted-custom">No centres found.</td>
+                    <td colSpan={9} className="py-8 text-center text-xs text-muted-custom">No centres match the selected filter.</td>
                   </tr>
-                ) : centres.map((c, idx) => {
+                ) : filteredCentres.map((c, idx) => {
                   const stats = centreStats.find(s => s.centreId === c.id) || { students: 0, active: 0, runRate: 0 };
                   const isLive = c.status === 'active' || c.status === 'live';
                   const code = c.name.charAt(0).toUpperCase();
@@ -717,29 +869,75 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser }) => {
 
           {/* User Accounts Table */}
           <div className="bg-surface border border-line rounded-2xl overflow-hidden shadow-sm">
-            <div className="p-4 border-b border-line flex items-center justify-between">
-              <h3 className="text-xs font-bold text-ink font-display uppercase tracking-wider">All System Users ({users.length})</h3>
+            <div className="p-4 border-b border-line flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-xs font-bold text-ink font-display uppercase tracking-wider">System Users ({filteredUsers.length} of {users.length})</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Search name or email..."
+                  value={userSearch}
+                  onChange={e => setUserSearch(e.target.value)}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none focus:border-forest w-44"
+                />
+                <select
+                  value={centreFilter}
+                  onChange={e => setCentreFilter(e.target.value)}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none"
+                >
+                  <option value="All">All Centres</option>
+                  {centres.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <select
+                  value={userRoleFilter}
+                  onChange={e => setUserRoleFilter(e.target.value)}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none"
+                >
+                  <option value="All">All Roles</option>
+                  <option value="owner">Owner</option>
+                  <option value="front_desk">Front Desk</option>
+                  <option value="coach">Coach</option>
+                  <option value="parent">Parent</option>
+                </select>
+                <select
+                  value={userSort.key}
+                  onChange={e => setUserSort(prev => ({ ...prev, key: e.target.value as any }))}
+                  className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none"
+                >
+                  <option value="name">Sort: Name</option>
+                  <option value="email">Sort: Email</option>
+                  <option value="role">Sort: Role</option>
+                  <option value="centre">Sort: Centre</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setUserSort(prev => ({ ...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc' }))}
+                  className="bg-white border border-line text-ink font-bold text-[10px] px-2.5 py-1 rounded-lg hover:bg-canvas cursor-pointer"
+                >
+                  {userSort.dir === 'asc' ? '↑ Asc' : '↓ Desc'}
+                </button>
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-canvas border-b border-line text-left text-[9px] font-bold text-muted-custom uppercase tracking-widest">
-                    <th className="py-3 px-4">NAME</th>
-                    <th className="py-3 px-4">EMAIL</th>
-                    <th className="py-3 px-4">ROLE</th>
+                    <th onClick={() => toggleUserSort('name')} className="py-3 px-4 cursor-pointer hover:text-ink select-none">NAME {userSort.key === 'name' ? (userSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                    <th onClick={() => toggleUserSort('email')} className="py-3 px-4 cursor-pointer hover:text-ink select-none">EMAIL {userSort.key === 'email' ? (userSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                    <th onClick={() => toggleUserSort('role')} className="py-3 px-4 cursor-pointer hover:text-ink select-none">ROLE {userSort.key === 'role' ? (userSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
+                    <th onClick={() => toggleUserSort('centre')} className="py-3 px-4 cursor-pointer hover:text-ink select-none">CENTRE {userSort.key === 'centre' ? (userSort.dir === 'asc' ? '↑' : '↓') : ''}</th>
                     <th className="py-3 px-4">NEW PASSWORD</th>
                     <th className="py-3 px-4 text-right">ACTION</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {users.length === 0 ? (
+                  {filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-muted-custom text-xs">
-                        No user accounts loaded in local state.
+                      <td colSpan={6} className="py-8 text-center text-muted-custom text-xs">
+                        No users match the selected filters.
                       </td>
                     </tr>
                   ) : (
-                    users.map(u => {
+                    filteredUsers.map(u => {
                       const isEditing = editingUserId === u.id;
                       return (
                         <tr key={u.id} className="hover:bg-canvas/40 transition-colors">
@@ -772,6 +970,11 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser }) => {
                               u.role === 'owner' ? 'bg-amber-100 text-amber-800' : u.role === 'coach' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'
                             }`}>
                               {u.role}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-ink font-medium">
+                            <span className="px-2 py-0.5 rounded bg-canvas border border-line text-[10px]">
+                              {getCentreName((u as any).centre_id)}
                             </span>
                           </td>
                           <td className="py-3 px-4">

@@ -60,6 +60,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
   const [rosterModalSlot, setRosterModalSlot] = useState<ScheduleSlot | null>(null);
   const [rosterSearch, setRosterSearch] = useState('');
   const [rosterUpdating, setRosterUpdating] = useState(false);
+  const [oneOffRoster, setOneOffRoster] = useState<Record<string, string[]>>({});
 
   const loadData = () => {
     setStudents(db.getStudents());
@@ -154,10 +155,12 @@ export const Attendance: React.FC<AttendanceProps> = ({
   }, [expandedSlots, selectedDate, attendance]);
 
   useEffect(() => {
-    if (activeCentre) {
+    if (currentUser.role === 'coach' && activeCoach?.centre_id) {
+      setSelectedCentre(activeCoach.centre_id);
+    } else if (activeCentre) {
       setSelectedCentre(activeCentre);
     }
-  }, [activeCentre]);
+  }, [activeCentre, currentUser.role, activeCoach?.centre_id]);
 
   // Monitor network status
   useEffect(() => {
@@ -234,10 +237,11 @@ export const Attendance: React.FC<AttendanceProps> = ({
     return activePkgs.length === 0;
   };
 
-  // Roster logic per slot: uses only explicit enrollments now
+  // Roster logic per slot: uses explicit enrollments + any one-off walk-in/makeup students added for today
   const getSlotRoster = (slot: ScheduleSlot) => {
     const slotEnrollments = enrollments.filter(e => e.slot_id === slot.id);
     const enrolledIds = new Set(slotEnrollments.map(e => e.student_id));
+    (oneOffRoster[slot.id] || []).forEach(id => enrolledIds.add(id));
     return students.filter(s => enrolledIds.has(s.id));
   };
 
@@ -389,7 +393,12 @@ export const Attendance: React.FC<AttendanceProps> = ({
     const slot = slots.find(s => s.id === slotId);
     if (!slot) return;
 
-    const hasExisting = attendance.some(a => {
+    const rosterStudentIds = new Set(getSlotRoster(slot).map(s => s.id));
+    const slotMarkings = Object.keys(markings).filter(key =>
+      key.startsWith(slotId) && markings[key] !== null && rosterStudentIds.has(key.substring(slotId.length + 1))
+    );
+
+    const existingForSlotDate = attendance.filter(a => {
       if (a.slot_id !== slotId) return false;
       const d = new Date(a.date);
       const isoDate = !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : '';
@@ -397,14 +406,24 @@ export const Attendance: React.FC<AttendanceProps> = ({
       return isoDate === selectedDate || localDate === selectedDate || (typeof a.date === 'string' && a.date.includes(selectedDate));
     });
 
-    if (hasExisting) {
-      if (!window.confirm("You are entering twice- are you sure?")) return;
+    const editableMarkings = currentUser.role === 'coach'
+      ? slotMarkings.filter(k => !existingForSlotDate.some(a => a.student_id === k.substring(slotId.length + 1)))
+      : slotMarkings;
+
+    const hasOverwrite = editableMarkings.some(k => {
+      const sid = k.substring(slotId.length + 1);
+      const ex = existingForSlotDate.find(a => a.student_id === sid);
+      if (!ex) return false;
+      const st = markings[k];
+      const dur = st === 'informed' ? 0 : (billedHours[k] ?? getDefaultDuration(slot));
+      return ex.status !== st || (ex as any).duration !== dur || (ex.topic || '') !== classTopic;
+    });
+
+    if (hasOverwrite) {
+      if (!window.confirm("Some students already have saved attendance for this class. Overwrite?")) return;
     }
 
-    const rosterStudentIds = new Set(getSlotRoster(slot).map(s => s.id));
-    const slotMarkings = Object.keys(markings).filter(key =>
-      key.startsWith(slotId) && markings[key] !== null && rosterStudentIds.has(key.substring(slotId.length + 1))
-    );
+    const hasExisting = existingForSlotDate.length > 0;
     // Ensure the attendance date is not in the future compared to today's local date
     let backdateNote = '';
     if (selectedDate) {
@@ -460,12 +479,12 @@ export const Attendance: React.FC<AttendanceProps> = ({
     let queuedCount = 0;
 
     try {
-      for (const key of slotMarkings) {
+      for (const key of editableMarkings) {
         const studentId = key.substring(slotId.length + 1);
         const status = markings[key];
         if (!status) continue;
 
-        const duration = status === 'informed' ? 0 : getDefaultDuration(slot);
+        const duration = status === 'informed' ? 0 : (billedHours[key] ?? getDefaultDuration(slot));
         const record: AttendanceType = {
           id: `att-${slot.id}-${studentId}-${selectedDate}`,
           student_id: studentId,
@@ -610,7 +629,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
         </div>
 
         <div className="text-xs text-muted-custom font-semibold">
-          {formattedDateText} · {activeCoach?.name} · {getCentreName(selectedCentre)}
+          {formattedDateText} · {activeCoach?.name} · {selectedCentre === 'All' ? 'All Centres' : getCentreName(selectedCentre)}
         </div>
       </div>
 
@@ -634,7 +653,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
       })()}
 
       <p className="text-xs text-muted-custom">
-        {formattedDateText} · {activeCoach?.name.toUpperCase()} · {getCentreName(selectedCentre)} · {activeDaySlots.length} class{activeDaySlots.length !== 1 ? 'es' : ''} today
+        {formattedDateText} · {activeCoach?.name.toUpperCase()} · {selectedCentre === 'All' ? 'All Centres' : getCentreName(selectedCentre)} · {activeDaySlots.length} class{activeDaySlots.length !== 1 ? 'es' : ''} today
       </p>
 
       {saveStatus && (
@@ -679,13 +698,13 @@ export const Attendance: React.FC<AttendanceProps> = ({
                             ☀️ Summer Camp
                           </span>
                         )}
-                        {attendance.some(a => {
-                          if (a.slot_id !== slot.id) return false;
+                        {roster.length > 0 && roster.every(rs => attendance.some(a => {
+                          if (a.slot_id !== slot.id || a.student_id !== rs.id) return false;
                           const d = new Date(a.date);
                           const isoDate = !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : '';
                           const localDate = !isNaN(d.getTime()) ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
                           return isoDate === selectedDate || localDate === selectedDate || (typeof a.date === 'string' && a.date.includes(selectedDate));
-                        }) && (
+                        })) && (
                           <span className="bg-emerald-100 text-emerald-800 border border-emerald-200 text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider flex items-center gap-0.5">
                             ✓ Attendance Completed
                           </span>
@@ -710,32 +729,36 @@ export const Attendance: React.FC<AttendanceProps> = ({
                   <div className="border-t border-line bg-canvas/10 p-4 space-y-4">
                     <div className="flex justify-between items-center pb-2 border-b border-line">
                       <span className="text-[10px] font-bold text-[#C4A249] tracking-wider uppercase">Class Roster</span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setRosterModalSlot(slot);
-                        }}
-                        className="bg-white border border-line hover:bg-canvas text-ink font-bold text-[10px] px-2.5 py-1 rounded shadow-sm transition-all"
-                      >
-                        ⚙ Manage Class Roster
-                      </button>
+                      {currentUser.role !== 'coach' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRosterModalSlot(slot);
+                          }}
+                          className="bg-white border border-line hover:bg-canvas text-ink font-bold text-[10px] px-2.5 py-1 rounded shadow-sm transition-all"
+                        >
+                          ⚙ Manage Class Roster
+                        </button>
+                      )}
                     </div>
 
                     <div className="divide-y divide-line">
                       {roster.length === 0 ? (
                         <div className="py-6 text-center space-y-3">
                           <p className="text-xs text-muted-custom">No students enrolled in this class slot.</p>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setRosterModalSlot(slot);
-                            }}
-                            className="bg-white border border-line hover:bg-canvas text-ink font-bold text-xs px-3 py-1.5 rounded-lg shadow-sm transition-all"
-                          >
-                            ⚙ Manage Class Roster
-                          </button>
+                          {currentUser.role !== 'coach' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRosterModalSlot(slot);
+                              }}
+                              className="bg-white border border-line hover:bg-canvas text-ink font-bold text-xs px-3 py-1.5 rounded-lg shadow-sm transition-all"
+                            >
+                              ⚙ Manage Class Roster
+                            </button>
+                          )}
                         </div>
                       ) : (
                         roster.map(student => {
@@ -834,17 +857,35 @@ export const Attendance: React.FC<AttendanceProps> = ({
                                 </div>
                                 )}
                                 {currentStatus && (
-                                  <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border uppercase font-mono ${
-                                    currentStatus === 'present'
-                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                                      : currentStatus === 'absent'
-                                      ? 'bg-red-50 border-red-200 text-red-800'
-                                      : currentStatus === 'informed'
-                                      ? 'bg-blue-50 border-blue-200 text-blue-800'
-                                      : 'bg-amber-50 border-amber-200 text-amber-800'
-                                  }`}>
-                                    {currentStatus === 'informed' ? '0 hrs' : `${getDefaultDuration(slot)} hrs`}
-                                  </span>
+                                  currentStatus === 'informed' ? (
+                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded border uppercase font-mono bg-blue-50 border-blue-200 text-blue-800">
+                                      0 hrs
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={isLockedForCoach}
+                                      onClick={() => {
+                                        const key = `${slot.id}-${student.id}`;
+                                        const cur = billedHours[key] ?? getDefaultDuration(slot);
+                                        setBilledHours(prev => ({ ...prev, [key]: cur === 2 ? 1 : 2 }));
+                                      }}
+                                      title="Click to toggle 1 hr / 2 hrs class duration"
+                                      className={`text-[10px] font-bold px-2 py-0.5 rounded border uppercase font-mono transition-colors ${
+                                        isLockedForCoach ? 'opacity-70 cursor-default' : 'cursor-pointer hover:ring-1 hover:ring-forest'
+                                      } ${
+                                        (billedHours[`${slot.id}-${student.id}`] ?? getDefaultDuration(slot)) === 2
+                                          ? 'bg-purple-100 border-purple-300 text-purple-900'
+                                          : currentStatus === 'present'
+                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                          : currentStatus === 'absent'
+                                          ? 'bg-red-50 border-red-200 text-red-800'
+                                          : 'bg-amber-50 border-amber-200 text-amber-800'
+                                      }`}
+                                    >
+                                      {(billedHours[`${slot.id}-${student.id}`] ?? getDefaultDuration(slot))} {((billedHours[`${slot.id}-${student.id}`] ?? getDefaultDuration(slot)) === 1) ? 'hr' : 'hrs'} ↻
+                                    </button>
+                                  )
                                 )}
                               </div>
                             </div>
@@ -1053,11 +1094,38 @@ export const Attendance: React.FC<AttendanceProps> = ({
                             <span className="text-[9px] text-muted-custom">{student.level || 'No level'}</span>
                           </div>
                         </div>
-                        {isEnrolled && (
-                          <span className="text-[9px] font-bold text-forest bg-emerald-50 border border-emerald-200 rounded-md px-2 py-0.5">
-                            Enrolled
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {!isEnrolled && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const sId = rosterModalSlot.id;
+                                setOneOffRoster(prev => {
+                                  const list = prev[sId] || [];
+                                  const exists = list.includes(student.id);
+                                  return {
+                                    ...prev,
+                                    [sId]: exists ? list.filter(id => id !== student.id) : [...list, student.id]
+                                  };
+                                });
+                              }}
+                              className={`text-[9px] font-bold rounded-md px-2 py-0.5 border cursor-pointer transition-colors ${
+                                (oneOffRoster[rosterModalSlot.id] || []).includes(student.id)
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                  : 'bg-white text-ink border-line hover:bg-canvas'
+                              }`}
+                            >
+                              {(oneOffRoster[rosterModalSlot.id] || []).includes(student.id) ? '✓ Today only' : '+ This class only'}
+                            </button>
+                          )}
+                          {isEnrolled && (
+                            <span className="text-[9px] font-bold text-forest bg-emerald-50 border border-emerald-200 rounded-md px-2 py-0.5">
+                              Enrolled
+                            </span>
+                          )}
+                        </div>
                       </label>
                     );
                   })
@@ -1067,7 +1135,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
 
             <div className="pt-4 border-t border-line flex justify-end">
               <button
-                onClick={() => setRosterModalSlot(null)}
+                onClick={() => { setRosterModalSlot(null); setRosterSearch(''); }}
                 className="bg-forest text-white font-bold text-xs px-5 py-2.5 rounded-xl hover:bg-forest-light transition-all"
               >
                 Done

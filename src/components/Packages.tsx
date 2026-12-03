@@ -321,7 +321,7 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
       });
       const tierId = matchedTier?.id || tiers[0]?.id || 'tier-12-class';
 
-      if (discount === 'Sibling (10%)' && siblingAllocations.length > 1) {
+      if (isFamilyShared && siblingAllocations.length > 1) {
         await renewSiblingPackage(
           tierId,
           packageType.toLowerCase() as any,
@@ -329,8 +329,10 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
             studentId: a.studentId,
             classes: Number(a.classes),
             amount: Number(a.amount),
-            discountPct: 10
-          }))
+            discountPct: discount === 'Sibling (10%)' ? 10 : 0
+          })),
+          paymentMethod,
+          paymentRemarks
         );
 
         try {
@@ -371,7 +373,9 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
           Number(ratePerClass),
           paymentMethod,
           paymentRemarks,
-          selectedSlotIds
+          selectedSlotIds,
+          undefined,
+          discount === 'Sibling (10%)' ? 10 : 0
         );
         if (res && !res.success) {
           throw new Error(res.error);
@@ -487,8 +491,16 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
               >
                 <option value="">Select Student...</option>
                 {students
-                  .filter(s => s.id === selectedStudentId || s.name.toLowerCase().includes(studentSearchQuery.toLowerCase()))
-                  .map(s => <option key={s.id} value={s.id}>{s.name.toUpperCase()}</option>)}
+                  .filter(s => s.id === selectedStudentId || s.name.toLowerCase().includes(studentSearchQuery.toLowerCase()) || ((s.flags as any)?.custom_student_id || '').toLowerCase().includes(studentSearchQuery.toLowerCase()))
+                  .map(s => {
+                    const code = (s.flags as any)?.custom_student_id || (s.flags as any)?.zoho_student_id || '';
+                    const cName = centres.find(c => c.id === s.centre_id)?.name || '';
+                    return (
+                      <option key={s.id} value={s.id}>
+                        {code ? `[${code}] ` : ''}{s.name.toUpperCase()}{cName ? ` — ${cName}` : ''}
+                      </option>
+                    );
+                  })}
               </select>
               {selectedStudentId && (
                 <div className="mt-1 text-[10px] text-muted-custom space-y-1">

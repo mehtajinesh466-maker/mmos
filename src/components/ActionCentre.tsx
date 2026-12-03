@@ -172,26 +172,8 @@ export const ActionCentre: React.FC<ActionCentreProps> = ({ currentUser, activeC
   const expiringJlt = expiringPackages.filter(p => jltCentre && p.centreName === jltCentre.name).length;
   const totalToRenew = expiringPackages.length;
 
-  const handleAction = async (studentId: string) => {
-    setLoading(true);
-    try {
-      const student = students.find(s => s.id === studentId);
-      // Determine existing package tier or default to first/core tier
-      const currentTierId = student?.packages?.[0]?.tier_id || tiers[1]?.id || tiers[0]?.id || 't-core-id';
-      const res = await renewPackage(studentId, currentTierId, 'renewal');
-      if (res && !res.success) {
-        throw new Error(res.error);
-      }
-      setMessage('✓ Invoice generated and package renewed successfully!');
-      setTimeout(() => setMessage(''), 4000);
-      
-      // Reload from DB
-      await loadData();
-      window.dispatchEvent(new Event('db-synced'));
-    } catch (e: any) {
-      alert('Error updating record: ' + e.message);
-      setLoading(false);
-    }
+  const handleAction = (studentId: string) => {
+    router.push(`/packages?studentId=${studentId}`);
   };
 
   const getCoachName = (coach: any) => {

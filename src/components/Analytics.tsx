@@ -1099,7 +1099,7 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
           </h1>
           {activeTab === 'dashboard' && (
             <p className="text-xs text-muted-custom mt-1">
-              Master Moves at a glance. <span className="font-semibold text-ink/80">Note:</span> July 2026 is 12 days old — "this month" figures are month-to-date.
+              Master Moves at a glance. <span className="font-semibold text-ink/80">Note:</span> {new Date().toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })} is {new Date().getDate()} days old — &quot;this month&quot; figures are month-to-date.
             </p>
           )}
         </div>
@@ -1342,8 +1342,8 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
               <div className={`grid ${currentUser?.role === 'front_desk' ? 'grid-cols-2' : 'grid-cols-4'} gap-4 text-center`}>
                 {currentUser?.role !== 'front_desk' && (
                   <>
-                    <div><div className="font-bold text-sm text-[#286957]">AED ${(bayRunrate / 1000).toFixed(0)}K</div><div className="text-[8px] text-muted-custom uppercase">Run-rate /mo</div></div>
-                    <div><div className="font-bold text-sm text-hot-custom">AED ${(bayUnbilled / 1000).toFixed(0)}K</div><div className="text-[8px] text-muted-custom uppercase">Unbilled</div></div>
+                    <div><div className="font-bold text-sm text-[#286957]">AED {(bayRunrate / 1000).toFixed(0)}K</div><div className="text-[8px] text-muted-custom uppercase">Run-rate /mo</div></div>
+                    <div><div className="font-bold text-sm text-hot-custom">AED {(bayUnbilled / 1000).toFixed(0)}K</div><div className="text-[8px] text-muted-custom uppercase">Unbilled</div></div>
                   </>
                 )}
                 <div><div className="font-bold text-sm text-ink">{newBayThisMonth}</div><div className="text-[8px] text-muted-custom uppercase font-semibold font-mono">New MTD</div></div>
@@ -1366,8 +1366,8 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
               <div className={`grid ${currentUser?.role === 'front_desk' ? 'grid-cols-2' : 'grid-cols-4'} gap-4 text-center`}>
                 {currentUser?.role !== 'front_desk' && (
                   <>
-                    <div><div className="font-bold text-sm text-[#286957]">AED ${(jltRunrate / 1000).toFixed(0)}K</div><div className="text-[8px] text-muted-custom uppercase font-semibold font-mono">Run-rate /mo</div></div>
-                    <div><div className="font-bold text-sm text-hot-custom">AED ${(jltUnbilled / 1000).toFixed(0)}K</div><div className="text-[8px] text-muted-custom uppercase font-semibold font-mono">Unbilled</div></div>
+                    <div><div className="font-bold text-sm text-[#286957]">AED {(jltRunrate / 1000).toFixed(0)}K</div><div className="text-[8px] text-muted-custom uppercase font-semibold font-mono">Run-rate /mo</div></div>
+                    <div><div className="font-bold text-sm text-hot-custom">AED {(jltUnbilled / 1000).toFixed(0)}K</div><div className="text-[8px] text-muted-custom uppercase font-semibold font-mono">Unbilled</div></div>
                   </>
                 )}
                 <div><div className="font-bold text-sm text-ink">{newJltThisMonth}</div><div className="text-[8px] text-muted-custom uppercase font-semibold font-mono font-mono">New MTD</div></div>
@@ -1380,9 +1380,9 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
               <div>
                 <div className="flex justify-between items-center">
                   <h3 className="font-bold text-xl font-display text-ink">Town Square</h3>
-                  <span className="text-[8px] font-bold px-2 py-0.5 rounded-full border border-line bg-canvas text-muted-custom uppercase tracking-wider">Opens 2027</span>
+                  <span className="text-[8px] font-bold px-2 py-0.5 rounded-full border border-line bg-canvas text-muted-custom uppercase tracking-wider">Upcoming</span>
                 </div>
-                <div className="text-[9px] font-bold text-[#C4A249] tracking-wider uppercase mt-1">ZAHRA BREEZE · OPENS 2027</div>
+                <div className="text-[9px] font-bold text-[#C4A249] tracking-wider uppercase mt-1">ZAHRA BREEZE · UPCOMING</div>
               </div>
               
               <div className={`grid ${currentUser?.role === 'front_desk' ? 'grid-cols-2' : 'grid-cols-4'} gap-4 text-center border-b border-line pb-2 text-xs`}>
@@ -1569,7 +1569,7 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
           </div>
 
           <div className="text-[10px] text-muted-custom text-center pt-2">
-            • Live data · {students.length} students · {packages.length} packages - as at 12 Jul 2026. All figures computed, none hard-coded.
+            • Live data · {students.length} students · {packages.length} packages - as at {new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}. All figures computed, none hard-coded.
           </div>
 
         </div>

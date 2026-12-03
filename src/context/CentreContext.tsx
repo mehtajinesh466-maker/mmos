@@ -12,15 +12,23 @@ const CentreContext = createContext<CentreContextType | undefined>(undefined);
 
 export const CentreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { data: session, status } = useSession();
-  const [activeCentre, setActiveCentre] = useState<string>("All");
+  const [activeCentre, setActiveCentreState] = useState<string>("All");
+
+  const setActiveCentre = (centreId: string) => {
+    setActiveCentreState(centreId);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("mmos_active_centre", centreId);
+    }
+  };
 
   useEffect(() => {
     if (status !== "authenticated" || !session?.user) return;
     const user = session.user as any;
     if (user.role !== "owner" && user.role !== "front_desk" && user.centre_id) {
-      setActiveCentre(user.centre_id);
-    } else {
-      setActiveCentre("All");
+      setActiveCentreState(user.centre_id);
+    } else if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("mmos_active_centre");
+      if (saved) setActiveCentreState(saved);
     }
   }, [status, session]);
 

@@ -74,9 +74,7 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({ currentU
   };
 
   const handleDeleteLog = async (logId: string) => {
-    if (deleteConfirmId !== logId) {
-      setDeleteConfirmId(logId);
-      setTimeout(() => setDeleteConfirmId(null), 3000);
+    if (!window.confirm("Delete this attendance record? Any deducted classes will be refunded to the student's package.")) {
       return;
     }
     try {
@@ -878,6 +876,7 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({ currentU
                             <option value="present">Present</option>
                             <option value="absent">Absent</option>
                             <option value="informed">Informed</option>
+                            <option value="makeup">Makeup</option>
                           </select>
                           <button
                             onClick={() => handleDeleteLog(log.id)}

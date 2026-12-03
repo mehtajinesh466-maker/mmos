@@ -4,9 +4,11 @@ import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { AdminUsers } from "../../../../components/AdminUsers";
+import { useCentre } from "../../../../context/CentreContext";
 
 export default function AdminUsersPage() {
   const { data: session, status } = useSession();
+  const { activeCentre } = useCentre();
   const router = useRouter();
 
   useEffect(() => {
@@ -21,5 +23,5 @@ export default function AdminUsersPage() {
 
   const currentUser = session.user as any;
 
-  return <AdminUsers currentUser={currentUser} />;
+  return <AdminUsers currentUser={currentUser} activeCentre={activeCentre} />;
 }

@@ -1405,7 +1405,8 @@ export async function logAttendance(studentId: string, status: string | null, co
       return existing;
     }
 
-    if (existing.status === status && existing.duration === duration && (topic === undefined || existing.topic === topic)) {
+    const safeDuration = status === 'informed' ? 0 : duration;
+    if (existing.status === status && existing.duration === safeDuration && (topic === undefined || existing.topic === topic)) {
       return existing;
     }
 
@@ -1414,9 +1415,9 @@ export async function logAttendance(studentId: string, status: string | null, co
 
     const updated = await prisma.attendance.update({
       where: { id: existing.id },
-      data: { status, duration, topic: topic !== undefined ? topic : existing.topic, ...(note !== undefined ? { note } : {}) }
+      data: { status, duration: safeDuration, topic: topic !== undefined ? topic : existing.topic, ...(note !== undefined ? { note } : {}) }
     });
-    const delta = getAttendanceDeduction(status, duration) - getAttendanceDeduction(oldStatus, oldDuration);
+    const delta = getAttendanceDeduction(status, safeDuration) - getAttendanceDeduction(oldStatus, oldDuration);
     await applyAttendanceDelta(studentId, delta, targetDateMidnight, session.user.id);
     await updateStudentFlags(studentId);
     await logAuditDB(session.user.id, 'UPDATE_ATTENDANCE', 'attendance', { status: oldStatus, duration: oldDuration }, updated);
@@ -1425,6 +1426,7 @@ export async function logAttendance(studentId: string, status: string | null, co
 
   if (!status) return null;
 
+  const safeCreateDuration = status === 'informed' ? 0 : duration;
   const newRecord = await prisma.attendance.create({
     data: {
       student_id: studentId,
@@ -1432,7 +1434,7 @@ export async function logAttendance(studentId: string, status: string | null, co
       coach_id: coachId,
       slot_id: slotId || null,
       date: targetDateMidnight,
-      duration: duration,
+      duration: safeCreateDuration,
       topic: topic || null,
       note: note || null
     }
@@ -1451,7 +1453,7 @@ export async function logAttendance(studentId: string, status: string | null, co
     }).catch(err => console.warn("Failed to mark class session completed:", err));
   }
   await logAuditDB(session.user.id, 'CREATE_ATTENDANCE', 'attendance', null, newRecord);
-  await applyAttendanceDelta(studentId, getAttendanceDeduction(status, duration), targetDateMidnight, session.user.id);
+  await applyAttendanceDelta(studentId, getAttendanceDeduction(status, safeCreateDuration), targetDateMidnight, session.user.id);
   await updateStudentFlags(studentId);
   return newRecord;
 }
@@ -1708,6 +1710,25 @@ export async function registerStudent(data: any) {
     }
   }
 
+  // Duplicate student guard: block accidental duplicate with same name + DOB or same name + family
+  const normalizedName = String(data.name || '').trim();
+  if (normalizedName && !data.allowDuplicate) {
+    const potentialDups = await prisma.student.findMany({
+      where: { name: { equals: normalizedName, mode: 'insensitive' } },
+      select: { id: true, name: true, dob: true, family_id: true, flags: true }
+    });
+    const inputDob = data.dob ? new Date(data.dob).toISOString().split('T')[0] : null;
+    for (const dup of potentialDups) {
+      const dupDob = dup.dob ? new Date(dup.dob).toISOString().split('T')[0] : null;
+      const sameDob = inputDob && dupDob && inputDob === dupDob;
+      const sameFamily = familyId && dup.family_id === familyId;
+      if (sameDob || sameFamily) {
+        const dupCode = (dup.flags as any)?.custom_student_id || dup.id.slice(0, 8);
+        throw new Error(`Duplicate student detected: "${dup.name}" (${dupCode}) already exists with the same ${sameDob ? 'date of birth' : 'parent/mobile'}.`);
+      }
+    }
+  }
+
   if (!familyId) {
     const family = await prisma.family.create({
       data: {
@@ -1883,7 +1904,9 @@ export async function renewPackage(
   paymentMethod?: string, 
   paymentRemarks?: string, 
   slotIds?: string[],
-  slotsData?: { slotId: string; startDate?: string | null; endDate?: string | null }[]
+  slotsData?: { slotId: string; startDate?: string | null; endDate?: string | null }[],
+  discountPct?: number,
+  paymentStatus?: 'paid' | 'unpaid'
 ) {
   try {
     const session = await verifySession();
@@ -1901,14 +1924,14 @@ export async function renewPackage(
     const tier = await prisma.tier.findUnique({ where: { id: tierId } });
     if (!tier) return { success: false, error: "Tier not found" };
 
-    // Check for sibling discount
+    // Only apply sibling discount when explicitly requested (or when discountPct is undefined)
     const siblingsCount = student.family_id
       ? await prisma.student.count({
           where: { family_id: student.family_id, status: 'active' }
         })
       : 1;
     
-    const discount = siblingsCount > 1 ? 10 : 0;
+    const discount = discountPct !== undefined ? discountPct : (siblingsCount > 1 ? 10 : 0);
     
     // Parse total classes
     let classesTotal = customClasses || 8;
@@ -1964,7 +1987,7 @@ export async function renewPackage(
         package_id: pkg.id,
         student_id: student.id,
         amount: finalAmount,
-        status: 'paid',
+        status: paymentStatus === 'unpaid' ? 'unpaid' : 'paid',
         method: paymentMethod || 'cash',
         settlement_ref: paymentRemarks || '',
         created_at: new Date()
@@ -2042,7 +2065,9 @@ export async function renewPackage(
 export async function renewSiblingPackage(
   tierId: string,
   kind: 'renewal' | 'new' | 'tournament' = 'renewal',
-  allocations: Array<{ studentId: string; classes: number; amount: number; discountPct?: number }>
+  allocations: Array<{ studentId: string; classes: number; amount: number; discountPct?: number }>,
+  paymentMethod?: string,
+  paymentRemarks?: string
 ) {
   try {
     const session = await verifySession();
@@ -2088,6 +2113,8 @@ export async function renewSiblingPackage(
           package_id: pkg.id,
           amount: Math.round(alloc.amount),
           status: 'paid',
+          method: paymentMethod || 'cash',
+          settlement_ref: paymentRemarks || '',
           created_at: new Date()
         }
       }).catch(err => console.warn("Auto invoice generation skipped:", err));
@@ -2291,14 +2318,23 @@ export async function updateAttendanceDB(id: string, status: string) {
   if (session.user.role !== 'owner' && session.user.role !== 'coach' && session.user.role !== 'front_desk') {
     throw new Error("Unauthorized");
   }
-  const before = await prisma.attendance.findUnique({ where: { id } });
+  const before = await prisma.attendance.findUnique({ where: { id }, include: { slot: true } });
+  let newDuration = before?.duration ?? 1;
+  if (status === 'informed') {
+    newDuration = 0;
+  } else if (!newDuration || newDuration <= 0) {
+    const t = before?.slot?.time || '';
+    const slotDur = t.includes('::') ? (Number(t.split('::')[1]) || 1) : 1;
+    newDuration = slotDur;
+  }
+
   const updated = await prisma.attendance.update({
     where: { id },
-    data: { status }
+    data: { status, duration: newDuration }
   });
   await logAuditDB(session.user.id, 'UPDATE_ATTENDANCE_REGISTER', 'attendance', before, updated);
   if (updated?.student_id) {
-    const delta = getAttendanceDeduction(status, before?.duration) - getAttendanceDeduction(before?.status, before?.duration);
+    const delta = getAttendanceDeduction(status, newDuration) - getAttendanceDeduction(before?.status, before?.duration);
     await applyAttendanceDelta(updated.student_id, delta, updated.date, session.user.id);
     await updateStudentFlags(updated.student_id);
   }

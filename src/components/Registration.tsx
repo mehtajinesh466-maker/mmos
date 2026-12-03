@@ -166,7 +166,16 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
     }
   };
 
-  const filteredCoaches = formData.centre_id ? coaches.filter(c => c.centre_id === formData.centre_id) : coaches;
+  const visibleCoaches = coaches.filter(c => {
+    const nm = (c.name || '').trim().toLowerCase();
+    return nm !== 'ignore' && nm !== 'test coach';
+  });
+  const filteredCoaches = formData.centre_id
+    ? visibleCoaches.filter(c =>
+        c.centre_id === formData.centre_id ||
+        localSlots.some(s => s.centre_id === formData.centre_id && s.coach_id === c.id)
+      )
+    : visibleCoaches;
 
   const availableSlots = localSlots.filter(s => 
     s.centre_id === formData.centre_id && 

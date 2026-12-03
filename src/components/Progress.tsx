@@ -14,11 +14,11 @@ interface ProgressProps {
 export const Progress: React.FC<ProgressProps> = ({ currentUser, activeCentre }) => {
   const router = useRouter();
   const [selectedSlotId, setSelectedSlotId] = useState<string>('');
-  const [topicCovered, setTopicCovered] = useState<string>('Rook endgames — technique');
+  const [topicCovered, setTopicCovered] = useState<string>('');
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [roster, setRoster] = useState<Array<{
     student: Student;
-    mastery: 'Learning' | 'Practising' | 'Mastered';
+    mastery: 'Learning' | 'Practising' | 'Mastered' | null;
     note: string;
   }>>([]);
   const [saveStatus, setSaveStatus] = useState<string>('');
@@ -38,13 +38,25 @@ export const Progress: React.FC<ProgressProps> = ({ currentUser, activeCentre })
 
   const coachId = getCoachId();
 
-  // Filter slots based on role and centre
+  // Filter and sort slots based on role, centre, and day/time
   const getFilteredSlots = () => {
-    return slots.filter(s => {
-      if (activeCentre !== 'All' && s.centre_id !== activeCentre) return false;
-      if (currentUser.role === 'coach' && s.coach_id !== coachId) return false;
-      return true;
-    });
+    const dayOrder: Record<string, number> = {
+      Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6,
+      Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6
+    };
+    const todayDow = new Date().getDay();
+    return slots
+      .filter(s => {
+        if (activeCentre !== 'All' && s.centre_id !== activeCentre) return false;
+        if (currentUser.role === 'coach' && s.coach_id !== coachId) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const da = ((dayOrder[a.day] ?? 7) - todayDow + 7) % 7;
+        const dbDay = ((dayOrder[b.day] ?? 7) - todayDow + 7) % 7;
+        if (da !== dbDay) return da - dbDay;
+        return (a.time || '').localeCompare(b.time || '');
+      });
   };
 
   const filteredSlots = getFilteredSlots();
@@ -92,7 +104,7 @@ export const Progress: React.FC<ProgressProps> = ({ currentUser, activeCentre })
     if (existingLogForDate) {
       setTopicCovered(existingLogForDate.topic || '');
     } else {
-      setTopicCovered('Rook endgames — technique');
+      setTopicCovered('');
     }
 
     setRoster(matchedStudents.map(student => {
@@ -105,7 +117,7 @@ export const Progress: React.FC<ProgressProps> = ({ currentUser, activeCentre })
 
       return {
         student,
-        mastery: logForDate ? logForDate.mastery : 'Learning',
+        mastery: logForDate ? logForDate.mastery : null,
         note: logForDate ? (logForDate.note || '') : ''
       };
     }));
@@ -114,7 +126,7 @@ export const Progress: React.FC<ProgressProps> = ({ currentUser, activeCentre })
   const handleMasteryClick = (studentId: string, level: 'Learning' | 'Practising' | 'Mastered') => {
     setRoster(prev => 
       prev.map(item => 
-        item.student.id === studentId ? { ...item, mastery: level } : item
+        item.student.id === studentId ? { ...item, mastery: item.mastery === level ? null : level } : item
       )
     );
   };
@@ -131,10 +143,17 @@ export const Progress: React.FC<ProgressProps> = ({ currentUser, activeCentre })
     e.preventDefault();
     if (roster.length === 0) return;
 
+    const toSave = roster.filter(item => item.mastery !== null || item.note.trim() !== '');
+    if (toSave.length === 0) {
+      setSaveStatus('Please select a mastery level or enter a note for at least one student.');
+      setTimeout(() => setSaveStatus(''), 4000);
+      return;
+    }
+
     setIsSaving(true);
     let count = 0;
     try {
-      for (const item of roster) {
+      for (const item of toSave) {
         // Save to local database (localStorage)
         db.saveProgressLog({
           id: 'log-' + crypto.randomUUID(),
@@ -142,7 +161,7 @@ export const Progress: React.FC<ProgressProps> = ({ currentUser, activeCentre })
           coach_id: coachId,
           date: selectedDate,
           topic: topicCovered,
-          mastery: item.mastery,
+          mastery: item.mastery || 'Learning',
           skills: { openings: 3, tactics: 3, endgames: 3, strategy: 3, focus: 3 },
           note: item.note
         });
@@ -270,7 +289,13 @@ export const Progress: React.FC<ProgressProps> = ({ currentUser, activeCentre })
                         {item.student.name}
                       </a>
                     </div>
-                    <div className="text-[10px] text-muted-custom mt-0.5 font-mono">7 classes / 30d</div>
+                    <div className="text-[10px] text-muted-custom mt-0.5 font-mono">
+                      {(() => {
+                        const cutoff = Date.now() - 30 * 86400000;
+                        const cnt = db.getAttendance().filter(a => a.student_id === item.student.id && ['present', 'makeup'].includes(a.status) && new Date(a.date).getTime() >= cutoff).length;
+                        return `${cnt} class${cnt === 1 ? '' : 'es'} / 30d`;
+                      })()}
+                    </div>
                   </div>
 
                   {/* Mastery buttons */}
