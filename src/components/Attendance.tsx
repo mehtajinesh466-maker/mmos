@@ -154,14 +154,6 @@ export const Attendance: React.FC<AttendanceProps> = ({
     }
   }, [expandedSlots, selectedDate, attendance]);
 
-  useEffect(() => {
-    if (currentUser.role === 'coach' && activeCoach?.centre_id) {
-      setSelectedCentre(activeCoach.centre_id);
-    } else if (activeCentre) {
-      setSelectedCentre(activeCentre);
-    }
-  }, [activeCentre, currentUser.role, activeCoach?.centre_id]);
-
   // Monitor network status
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -185,6 +177,14 @@ export const Attendance: React.FC<AttendanceProps> = ({
   }, [currentUser, coaches, selectedCoachId]);
 
   const activeCoach = coaches.find(c => c.id === activeCoachId);
+
+  useEffect(() => {
+    if (currentUser.role === 'coach' && activeCoach?.centre_id) {
+      setSelectedCentre(activeCoach.centre_id);
+    } else if (activeCentre) {
+      setSelectedCentre(activeCentre);
+    }
+  }, [activeCentre, currentUser.role, activeCoach?.centre_id]);
 
   // Get Day of week from selected date
   const dayOfWeek = useMemo(() => {
@@ -1085,11 +1085,23 @@ export const Attendance: React.FC<AttendanceProps> = ({
                            <div>
                             <span className="font-bold text-xs text-ink block">
                               {student.name}
-                              {student.level && rosterModalSlot.level && !student.level.toLowerCase().startsWith(rosterModalSlot.level.toLowerCase()) && !rosterModalSlot.level.toLowerCase().startsWith(student.level.toLowerCase()) && (
-                                <span className="inline-block ml-2 text-[8px] font-bold text-amber-600 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.2" title={`Class level: ${rosterModalSlot.level}`}>
-                                  ⚠️ Level Mismatch
-                                </span>
-                              )}
+                              {(() => {
+                                const norm = (v?: string | null) => {
+                                  const s = (v || '').toLowerCase().replace(/early\s*starters?|early\s*starts?|juniors?|seniors?|adult|[-–]/g, ' ').replace(/\bint\b/g, 'intermediate').replace(/\s+/g, ' ').trim();
+                                  if (s === 'intermediate a' || s === 'intermediate') return 'intermediate 1';
+                                  if (s === 'intermediate b') return 'intermediate 2';
+                                  return s;
+                                };
+                                const sl = norm(student.level);
+                                const cl = norm(rosterModalSlot.level);
+                                const isOpenSlot = !cl || cl === 'mixed' || cl === 'all';
+                                const isMismatch = Boolean(sl && !isOpenSlot && !sl.includes(cl) && !cl.includes(sl));
+                                return isMismatch ? (
+                                  <span className="inline-block ml-2 text-[8px] font-bold text-amber-600 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.2" title={`Class level: ${rosterModalSlot.level}`}>
+                                    ⚠️ Level Mismatch
+                                  </span>
+                                ) : null;
+                              })()}
                             </span>
                             <span className="text-[9px] text-muted-custom">{student.level || 'No level'}</span>
                           </div>

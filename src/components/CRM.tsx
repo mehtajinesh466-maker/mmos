@@ -643,7 +643,7 @@ export const CRM: React.FC<CRMProps> = ({ currentUser, activeCentre }) => {
                       dob: new Date().toISOString().split('T')[0],
                       gender: 'Boy',
                       school: 'Primary School',
-                      level: selectedEnquiry.experience === 'Club player' ? 'Intermediate' : selectedEnquiry.experience === 'Tournament player' ? 'Advanced' : 'Beginner',
+                      level: selectedEnquiry.experience === 'Club player' ? 'Intermediate 1' : selectedEnquiry.experience === 'Tournament player' ? 'Advanced' : 'Beginner',
                       status: 'active',
                       join_date: new Date().toISOString().split('T')[0],
                       last_attended: null,

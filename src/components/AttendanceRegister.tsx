@@ -224,7 +224,8 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({ currentU
       // Segment calculation
       const segment = s.level === 'Pro-Track' ? 'Pro-Track'
         : s.level === 'Advanced' ? 'Juniors-Advanced'
-        : s.level === 'Intermediate' ? 'Juniors-Intermediate B'
+        : s.level === 'Intermediate' || s.level === 'Intermediate 1' ? 'Juniors-Intermediate 1'
+        : s.level === 'Intermediate 2' ? 'Juniors-Intermediate 2'
         : 'Early Starters-Beginner 2';
 
       // Engagement status pill

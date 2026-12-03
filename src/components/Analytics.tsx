@@ -1203,15 +1203,17 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
                 <option value="Assessment">Assessment</option>
                 <option value="Early Starters-Beginner 1">Early Starters-Beginner 1</option>
                 <option value="Early Starters-Beginner 2">Early Starters-Beginner 2</option>
-                <option value="Early Starters-Intermediate">Early Starters-Intermediate</option>
+                <option value="Early Starters-Intermediate 1">Early Starters-Intermediate 1</option>
+                <option value="Early Starters-Intermediate 2">Early Starters-Intermediate 2</option>
                 <option value="FIDE rated">FIDE rated</option>
                 <option value="Juniors-Beginner">Juniors-Beginner</option>
-                <option value="Juniors-Intermediate A">Juniors-Intermediate A</option>
-                <option value="Juniors-Intermediate B">Juniors-Intermediate B</option>
+                <option value="Juniors-Intermediate 1">Juniors-Intermediate 1</option>
+                <option value="Juniors-Intermediate 2">Juniors-Intermediate 2</option>
                 <option value="Not assigned">Not assigned</option>
                 <option value="Seniors-Advanced">Seniors-Advanced</option>
                 <option value="Seniors-Beginner">Seniors-Beginner</option>
-                <option value="Seniors-Intermediate">Seniors-Intermediate</option>
+                <option value="Seniors-Intermediate 1">Seniors-Intermediate 1</option>
+                <option value="Seniors-Intermediate 2">Seniors-Intermediate 2</option>
               </select>
             </div>
 
@@ -1799,7 +1801,8 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
                     >
                       <option>All levels</option>
                       <option>Beginner</option>
-                      <option>Intermediate</option>
+                      <option>Intermediate 1</option>
+                      <option>Intermediate 2</option>
                       <option>Advanced</option>
                       <option>Pro-Track</option>
                     </select>
