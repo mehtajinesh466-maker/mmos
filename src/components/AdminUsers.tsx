@@ -600,11 +600,14 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser, activeCentr
           <div className="bg-surface border border-line rounded-[14px] p-6 shadow-sm space-y-4">
             <div className="flex justify-between items-center">
               <div>
-                <h3 className="text-sm font-bold text-ink">■ Centre registry</h3>
+                <h3 className="text-sm font-bold text-ink">■ Centre registry ({filteredCentres.length})</h3>
                 <p className="text-[10px] text-muted-custom mt-0.5">Live centres carry data and appear in analysis. Planned centres appear in pickers but hold no students yet.</p>
               </div>
               <div className="flex gap-2">
                 <button className="bg-white border border-line text-ink font-bold text-[10px] px-3 py-1.5 rounded-lg hover:bg-canvas">↓ Excel</button>
+                <button className="bg-white border border-line text-ink font-bold text-[10px] px-3 py-1.5 rounded-lg hover:bg-canvas">⎙ PDF</button>
+              </div>
+            </div>
             <div className="flex flex-wrap justify-between items-center gap-3 mb-2">
               <div className="flex flex-wrap items-center gap-2">
                 <input
