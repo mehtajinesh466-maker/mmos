@@ -5,6 +5,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Chart, registerables } from 'chart.js';
 import { db } from '../lib/db';
 import { getPackageRate } from '../lib/segmentRules';
+import { getDubaiDateString, getDubaiDaysDiff } from '../lib/date';
 
 Chart.register(...registerables);
 
@@ -216,13 +217,33 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
     return t ? Number(t.price) : 1000;
   };
 
-  const maxAttDateStr = attendance.reduce((max, att) => {
-    if (!att.date) return max;
-    const dStr = new Date(att.date).toISOString().split('T')[0];
-    return dStr > max ? dStr : max;
-  }, "2026-07-12");
-  const anchorDate = new Date(maxAttDateStr);
+  const dubaiTodayStr = getDubaiDateString();
+  const anchorDate = new Date(dubaiTodayStr + 'T23:59:59Z');
   const thirtyDaysAgo = new Date(anchorDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+
+  const latestAttByStudent = useMemo(() => {
+    const map = new Map<string, string>();
+    attendance.forEach(a => {
+      if (!a.date) return;
+      if (!['present', 'makeup', 'absent'].includes(a.status)) return;
+      const dStr = getDubaiDateString(new Date(a.date));
+      const cur = map.get(a.student_id);
+      if (!cur || dStr > cur) map.set(a.student_id, dStr);
+    });
+    return map;
+  }, [attendance]);
+
+  const getStudentLastAttDateStr = (s: any): string | null => {
+    const fromAtt = latestAttByStudent.get(s.id) || null;
+    const fromField = s.last_attended ? getDubaiDateString(new Date(s.last_attended)) : null;
+    if (fromAtt && fromField) return fromAtt > fromField ? fromAtt : fromField;
+    return fromAtt || fromField;
+  };
+
+  const getStudentDaysSinceAttended = (s: any): number => {
+    const dStr = getStudentLastAttDateStr(s);
+    return dStr ? getDubaiDaysDiff(dStr) : 999;
+  };
 
   const studentRateMap = new Map<string, number>();
   students.forEach(s => {
@@ -242,13 +263,14 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
   const getRunRateForStudents = (sts: any[]) => {
     const studentIdsSet = new Set(sts.map(s => s.id));
     const classes30D = attendance.filter(a => {
-      if (a.status !== 'present' && a.status !== 'makeup') return false;
-      const aDate = new Date(a.date);
-      return aDate >= thirtyDaysAgo && aDate <= anchorDate && studentIdsSet.has(a.student_id);
+      if (!['present', 'makeup', 'absent'].includes(a.status)) return false;
+      const diff = getDubaiDaysDiff(a.date);
+      return diff >= 0 && diff <= 30 && studentIdsSet.has(a.student_id);
     });
     return classes30D.reduce((sum, c) => {
       const rate = studentRateMap.get(c.student_id) || 125;
-      return sum + rate;
+      const dur = Number(c.duration_hours || 1);
+      return sum + rate * dur;
     }, 0);
   };
 
@@ -275,10 +297,7 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
       
       // 5. Engagement Filter
       if (sec.filterEngagement !== 'All engagement') {
-        const today = new Date();
-        const daysSince = s.last_attended
-          ? Math.floor((today.getTime() - new Date(s.last_attended).getTime()) / 86400000)
-          : 999;
+        const daysSince = getStudentDaysSinceAttended(s);
         const engStatus = daysSince <= 14 ? 'Engaged' : daysSince <= 30 ? 'Slipping' : 'Dormant';
         if (engStatus.toLowerCase() !== sec.filterEngagement.split(' ')[1]?.toLowerCase() && 
             engStatus.toLowerCase() !== sec.filterEngagement.toLowerCase()) return false;
@@ -297,8 +316,7 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
   const getSectionMetrics = (filteredSts: any[]) => {
     const totalSts = filteredSts.length;
     const activeSts = filteredSts.filter(s => {
-      if (!s.last_attended) return false;
-      const diff = Math.floor((new Date().getTime() - new Date(s.last_attended).getTime()) / 86400000);
+      const diff = getStudentDaysSinceAttended(s);
       return diff >= 0 && diff <= 30 && s.status === 'active';
     }).length;
     const activePct = totalSts > 0 ? Math.round((activeSts / totalSts) * 100) : 0;
@@ -307,13 +325,14 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
     const filteredPkgs = packages.filter(p => studentIdsSet.has(p.student_id));
 
     const classes30D = attendance.filter(a => {
-      if (a.status !== 'present' && a.status !== 'makeup') return false;
-      const aDate = new Date(a.date);
-      return aDate >= thirtyDaysAgo && aDate <= anchorDate && studentIdsSet.has(a.student_id);
+      if (!['present', 'makeup', 'absent'].includes(a.status)) return false;
+      const diff = getDubaiDaysDiff(a.date);
+      return diff >= 0 && diff <= 30 && studentIdsSet.has(a.student_id);
     });
     const runrate = classes30D.reduce((sum, c) => {
       const rate = studentRateMap.get(c.student_id) || 125;
-      return sum + rate;
+      const dur = Number(c.duration_hours || 1);
+      return sum + rate * dur;
     }, 0);
     const unbilledVal = filteredSts.reduce((sum, s) => sum + ((s.flags as any)?.unpaid_value || 0), 0);
     const unbilledCls = filteredSts.reduce((sum, s) => sum + ((s.flags as any)?.unpaid_classes || 0), 0);
@@ -638,10 +657,9 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
       data = Object.values(coachCounts);
       backgroundColors = '#286957';
     } else if (diceBy === 'By Engagement') {
-      const today = anchorDate;
       const counts = { Engaged: 0, Slipping: 0, Cold: 0, Dormant: 0, 'Never attended': 0 };
       filteredStudents.forEach(s => {
-        const daysSince = s.last_attended ? Math.floor((today.getTime() - new Date(s.last_attended).getTime()) / 86400000) : 999;
+        const daysSince = getStudentDaysSinceAttended(s);
         if (daysSince === 999) counts['Never attended']++;
         else if (daysSince <= 14) counts.Engaged++;
         else if (daysSince <= 30) counts.Slipping++;
@@ -1009,11 +1027,9 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
   const avgLifetimePaid = students.length > 0 ? Math.round(lifetimePaid / students.length) : 0;
   const percentEngaged = (() => {
     if (students.length === 0) return 0;
-    const today = new Date();
     const engagedCount = students.filter(s => {
-      if (!s.last_attended) return false;
-      const diff = Math.floor((today.getTime() - new Date(s.last_attended).getTime()) / 86400000);
-      return diff <= 14;
+      const diff = getStudentDaysSinceAttended(s);
+      return diff >= 0 && diff <= 14;
     }).length;
     return Math.round((engagedCount / students.length) * 100);
   })();
@@ -1455,7 +1471,7 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
               <div className="flex justify-between items-center">
                 <div>
                   <h3 className="text-lg font-bold font-display text-ink">Enrolments per month</h3>
-                  <p className="text-xs text-muted-custom">New students joining · All data. Jul-26 is month-to-date.</p>
+                  <p className="text-xs text-muted-custom">New students joining · All data. {new Date(dubaiTodayStr + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', year: '2-digit' }).replace(' ', '-')} is month-to-date.</p>
                 </div>
                 <div className="flex gap-2">
                   <button className="bg-white border border-line hover:bg-canvas text-ink text-[11px] font-bold px-2.5 py-1 rounded transition-all cursor-pointer">↓ Excel</button>

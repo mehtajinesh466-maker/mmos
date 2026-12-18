@@ -6,6 +6,7 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "../lib/auth";
 import { unstable_noStore as noStore } from 'next/cache';
 import { cookies } from 'next/headers';
+import { getDubaiDateString, getDubaiDbDate, getDubaiDaysDiff } from '../lib/date';
 
 async function verifySession() {
   try {
@@ -831,9 +832,6 @@ export async function syncDatabaseToClient() {
       packages,
       scheduleSlots,
       attendance,
-      invoices,
-      enquiries,
-      enrollments,
       progressLogsRaw,
       notifications,
       tournamentReports,
@@ -860,11 +858,6 @@ export async function syncDatabaseToClient() {
       prisma.attendance.findMany({
         where: { student_id: { in: allVisibleStudentIds } }
       }),
-      prisma.invoice.findMany({
-        where: { student_id: { in: allVisibleStudentIds } }
-      }),
-      prisma.enquiry.findMany(),
-      prisma.enrollment.findMany(),
       prisma.progressLog.findMany({
         where: { coach_id: coachRecord.id }
       }),
@@ -879,6 +872,10 @@ export async function syncDatabaseToClient() {
       })
     ]);
 
+    const invoices: any[] = [];
+    const enquiries: any[] = [];
+    const enrollments = enrollmentsRaw;
+
     const coaches = coachesRaw.map(c => ({
       ...c,
       name: c.user?.name || 'Unassigned',
@@ -888,7 +885,7 @@ export async function syncDatabaseToClient() {
       id: l.id,
       student_id: l.student_id,
       coach_id: l.coach_id,
-      date: l.date ? l.date.toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
+      date: l.date ? getDubaiDateString(l.date) : getDubaiDateString(),
       topic: l.focus_area || '',
       mastery: (l.evaluation ?? 0) >= 5 ? 'Mastered' : (l.evaluation ?? 0) >= 4 ? 'Practising' : 'Learning',
       skills: l.skills || { openings: 3, tactics: 3, endgames: 3, strategy: 3, focus: 3 },
@@ -1357,13 +1354,23 @@ export async function logAttendance(studentId: string, status: string | null, co
     }
   }
 
-  let targetDate = new Date();
-  if (customDateStr) {
-    targetDate = new Date(customDateStr);
+  const dubaiYmd = customDateStr ? getDubaiDateString(customDateStr) : getDubaiDateString();
+  const targetDateMidnight = new Date(`${dubaiYmd}T00:00:00.000Z`);
+  const ageDays = getDubaiDaysDiff(dubaiYmd);
+
+  if (session.user.role === 'coach' && ageDays > 1) {
+    throw new Error("Coaches can only mark attendance for today and yesterday.");
   }
 
-  // Timezone-safe UTC midnight date
-  const targetDateMidnight = new Date(targetDate.toISOString().split('T')[0] + 'T00:00:00.000Z');
+  if (ageDays > 2) {
+    await logAuditDB(
+      session.user.id,
+      'LATE_ATTENDANCE_CHANGE',
+      'attendance',
+      null,
+      { student_id: studentId, slot_id: slotId || null, date: dubaiYmd, status: status || 'deleted', age_days: ageDays, note: note || null, actor: session.user.email }
+    );
+  }
 
   const existing = await prisma.attendance.findFirst({
     where: {
@@ -1551,6 +1558,13 @@ export async function saveStudentDB(studentData: any) {
       }
     }
 
+    if (studentData.phone && existing.family_id) {
+      await prisma.family.update({
+        where: { id: existing.family_id },
+        data: { phone: studentData.phone }
+      }).catch(() => {});
+    }
+
     const updated = await prisma.student.update({
       where: { id: studentData.id },
       data: {
@@ -1687,12 +1701,20 @@ export async function syncOfflineQueueDB(records: any[]) {
 // Phase 2: Students & Packages
 // -------------------------------------------------------------
 
-export async function registerStudent(data: any) {
-  const session = await verifySession();
-  if (session.user.role !== 'owner' && session.user.role !== 'front_desk') {
-    throw new Error("Unauthorized");
-  }
-
+/**
+ * Resolve an existing Family (by ID, email, or phone) or create a new one,
+ * and ensure a parent User account exists when an email is provided.
+ */
+async function resolveOrCreateFamily(data: {
+  family_id?: string;
+  email?: string;
+  phone?: string;
+  parent_name?: string;
+  name?: string;
+  consent_ops?: boolean;
+  consent_mktg?: boolean;
+  centre_id?: string;
+}): Promise<string> {
   let familyId = data.family_id;
 
   if (!familyId) {
@@ -1710,25 +1732,6 @@ export async function registerStudent(data: any) {
     }
   }
 
-  // Duplicate student guard: block accidental duplicate with same name + DOB or same name + family
-  const normalizedName = String(data.name || '').trim();
-  if (normalizedName && !data.allowDuplicate) {
-    const potentialDups = await prisma.student.findMany({
-      where: { name: { equals: normalizedName, mode: 'insensitive' } },
-      select: { id: true, name: true, dob: true, family_id: true, flags: true }
-    });
-    const inputDob = data.dob ? new Date(data.dob).toISOString().split('T')[0] : null;
-    for (const dup of potentialDups) {
-      const dupDob = dup.dob ? new Date(dup.dob).toISOString().split('T')[0] : null;
-      const sameDob = inputDob && dupDob && inputDob === dupDob;
-      const sameFamily = familyId && dup.family_id === familyId;
-      if (sameDob || sameFamily) {
-        const dupCode = (dup.flags as any)?.custom_student_id || dup.id.slice(0, 8);
-        throw new Error(`Duplicate student detected: "${dup.name}" (${dupCode}) already exists with the same ${sameDob ? 'date of birth' : 'parent/mobile'}.`);
-      }
-    }
-  }
-
   if (!familyId) {
     const family = await prisma.family.create({
       data: {
@@ -1742,7 +1745,6 @@ export async function registerStudent(data: any) {
     familyId = family.id;
   }
 
-  // 2. Automatically create parent User account if user doesn't already exist for this email
   if (data.email) {
     const existingUser = await prisma.user.findUnique({
       where: { email: data.email.toLowerCase().trim() }
@@ -1752,7 +1754,7 @@ export async function registerStudent(data: any) {
       const hashedPassword = await bcrypt.hash(rawPassword, 10);
       await prisma.user.create({
         data: {
-          name: data.parent_name || data.name,
+          name: data.parent_name || data.name || 'Parent',
           email: data.email.toLowerCase().trim(),
           password: hashedPassword,
           role: 'parent',
@@ -1762,8 +1764,46 @@ export async function registerStudent(data: any) {
     }
   }
 
-  // 2b. Automatically create student User account
-  const studentEmail = `${data.name.toLowerCase().replace(/[^a-z0-9]/g, '.')}@mastermoves.ae`;
+  return familyId;
+}
+
+/**
+ * Guard against accidental duplicate student registration (same name + DOB or same name + family).
+ */
+async function checkDuplicateStudent(
+  name: string,
+  dob?: string | null,
+  familyId?: string | null,
+  allowDuplicate?: boolean
+) {
+  const normalizedName = String(name || '').trim();
+  if (!normalizedName || allowDuplicate) return;
+
+  const potentialDups = await prisma.student.findMany({
+    where: { name: { equals: normalizedName, mode: 'insensitive' } },
+    select: { id: true, name: true, dob: true, family_id: true, flags: true }
+  });
+  const inputDob = dob ? new Date(dob).toISOString().split('T')[0] : null;
+  for (const dup of potentialDups) {
+    const dupDob = dup.dob ? new Date(dup.dob).toISOString().split('T')[0] : null;
+    const sameDob = inputDob && dupDob && inputDob === dupDob;
+    const sameFamily = familyId && dup.family_id === familyId;
+    if (sameDob || sameFamily) {
+      const dupCode = (dup.flags as any)?.custom_student_id || dup.id.slice(0, 8);
+      throw new Error(`Duplicate student detected: "${dup.name}" (${dupCode}) already exists with the same ${sameDob ? 'date of birth' : 'parent/mobile'}.`);
+    }
+  }
+}
+
+/**
+ * Create a single student, auto-create student User, initial package, invoice, and enrollments.
+ */
+async function createStudentRecordWithPackage(
+  data: any,
+  familyId: string,
+  tier: any | null
+) {
+  const studentEmail = `${String(data.name || 'student').toLowerCase().replace(/[^a-z0-9]/g, '.')}@mastermoves.ae`;
   const existingStudentUser = await prisma.user.findUnique({
     where: { email: studentEmail }
   });
@@ -1781,12 +1821,11 @@ export async function registerStudent(data: any) {
     }).catch(err => console.warn("Student user auto-creation skipped:", err));
   }
 
-  // 2. Create the student
   const student = await prisma.student.create({
     data: {
       family_id: familyId,
       centre_id: data.centre_id,
-      coach_id: data.coach_id,
+      coach_id: data.coach_id || null,
       name: data.name,
       dob: data.dob ? new Date(data.dob) : null,
       gender: data.gender,
@@ -1796,25 +1835,25 @@ export async function registerStudent(data: any) {
       referral_source: data.acquisition_source || null,
       category: data.category || null,
       status: 'active',
-      fide_id: data.fide_id,
-      join_date: new Date(),
-      photo_url: data.photo_url,
+      fide_id: data.fide_id || null,
+      join_date: getDubaiDbDate(),
+      photo_url: data.photo_url || null,
       flags: data.flags || {},
     }
   });
 
-  // 3. Auto-create initial package
-  if (data.tier_id) {
-    const tier = await prisma.tier.findUnique({ where: { id: data.tier_id } });
-    if (tier) {
-      const discount = 0; // Sibling discount disabled per feedback
-      
-      const classesTotal = Number(data.package_size) || 12;
-      const bonusClasses = Number(data.bonus_classes) || 0;
-      const grandTotal = classesTotal + bonusClasses;
+  if (tier) {
+    const discount = Number(data.discount_pct) || 0;
+    const classesTotal = Number(data.package_size) || 0;
+    const bonusClasses = Number(data.bonus_classes) || 0;
+    const grandTotal = classesTotal + bonusClasses;
 
+    if (grandTotal > 0 || Number(data.amount) > 0) {
       const existingPkgsCount = await prisma.package.count({ where: { student_id: student.id } });
       const packageId = crypto.randomUUID();
+      const startDateObj = data.start_date ? getDubaiDbDate(data.start_date) : getDubaiDbDate();
+      const expiryDateObj = data.expiry_date ? getDubaiDbDate(data.expiry_date) : null;
+
       await prisma.package.create({
         data: {
           id: packageId,
@@ -1824,17 +1863,20 @@ export async function registerStudent(data: any) {
           classes_total: classesTotal,
           classes_remaining: grandTotal,
           discount_pct: discount,
-          start_date: new Date(),
-          first_class_date: new Date(),
+          is_family_shared: Boolean(data.is_family_shared),
+          start_date: startDateObj,
+          first_class_date: null,
+          expiry_date: expiryDateObj,
           package_number: existingPkgsCount + 1,
           bonus_classes: bonusClasses
         }
       });
 
-      // Auto-generate paid invoice for billing ledger
       let finalAmount = 0;
-      if (data.rate_per_class && data.package_size) {
-        finalAmount = (Number(data.package_size) || 12) * (Number(data.rate_per_class) || 100);
+      if (data.amount !== undefined && data.amount !== null) {
+        finalAmount = Math.round(Number(data.amount) || 0);
+      } else if (data.rate_per_class && data.package_size) {
+        finalAmount = Math.round((Number(data.package_size) || 12) * (Number(data.rate_per_class) || 100) * (1 - discount / 100));
       } else {
         const tierPrice = Number(tier.price) || 1000;
         finalAmount = Math.round(tierPrice * (1 - discount / 100));
@@ -1851,8 +1893,8 @@ export async function registerStudent(data: any) {
           created_at: new Date()
         }
       }).catch(err => console.warn("Auto invoice generation skipped:", err));
-      
-      if (data.slotsData && Array.isArray(data.slotsData)) {
+
+      if (data.slotsData && Array.isArray(data.slotsData) && data.slotsData.length > 0) {
         for (const item of data.slotsData) {
           const cleanId = item.slotId.startsWith('slot-') ? item.slotId.replace('slot-', '') : item.slotId;
           await prisma.enrollment.create({
@@ -1866,16 +1908,14 @@ export async function registerStudent(data: any) {
         }
         let earliestStart = data.start_date;
         for (const item of data.slotsData) {
-          if (item.startDate) {
-            if (!earliestStart || item.startDate < earliestStart) {
-              earliestStart = item.startDate;
-            }
+          if (item.startDate && (!earliestStart || item.startDate < earliestStart)) {
+            earliestStart = item.startDate;
           }
         }
         await generateSessionsForStudentPackage(student.id, grandTotal, earliestStart || new Date().toISOString()).catch(err =>
-          console.warn("Failed to generate class sessions in registerStudent:", err)
+          console.warn("Failed to generate class sessions:", err)
         );
-      } else if (data.slotIds && Array.isArray(data.slotIds)) {
+      } else if (data.slotIds && Array.isArray(data.slotIds) && data.slotIds.length > 0) {
         for (const sId of data.slotIds) {
           const cleanId = sId.startsWith('slot-') ? sId.replace('slot-', '') : sId;
           await prisma.enrollment.create({
@@ -1883,15 +1923,187 @@ export async function registerStudent(data: any) {
           }).catch(err => console.warn("Auto enrollment skipped:", err));
         }
         await generateSessionsForStudentPackage(student.id, grandTotal, data.start_date || new Date().toISOString()).catch(err =>
-          console.warn("Failed to generate class sessions in registerStudent:", err)
+          console.warn("Failed to generate class sessions:", err)
         );
       }
-      
+
       await updateStudentFlags(student.id);
     }
   }
 
   return student;
+}
+
+export async function registerStudent(data: any) {
+  const session = await verifySession();
+  if (session.user.role !== 'owner' && session.user.role !== 'front_desk') {
+    throw new Error("Unauthorized");
+  }
+
+  const familyId = await resolveOrCreateFamily(data);
+  await checkDuplicateStudent(data.name, data.dob, familyId, data.allowDuplicate);
+
+  const tier = data.tier_id
+    ? await prisma.tier.findUnique({ where: { id: data.tier_id } })
+    : null;
+
+  const siblingDiscount = Number(data.discount_pct) || (data.sibling === 'Yes' || data.family_id ? 10 : 0);
+  return createStudentRecordWithPackage(
+    { ...data, discount_pct: siblingDiscount, is_family_shared: false },
+    familyId,
+    tier
+  );
+}
+
+/**
+ * Register a family group (2+ siblings) in one submission, sharing one Family record
+ * and splitting the initial package (classes, bonus, and AED amount) across each child.
+ */
+export async function registerFamilyGroup(data: {
+  centre_id: string;
+  parent_name: string;
+  phone: string;
+  email?: string;
+  family_id?: string;
+  acquisition_source?: string;
+  consent_ops?: boolean;
+  consent_mktg?: boolean;
+  tier_id: string;
+  discount_pct?: number;
+  start_date?: string;
+  expiry_date?: string;
+  payment_method?: string;
+  payment_status?: string;
+  payment_remarks?: string;
+  reg_form_url?: string;
+  emirates_id_url?: string;
+  allowDuplicate?: boolean;
+  children: Array<{
+    name: string;
+    dob?: string;
+    gender?: string;
+    school?: string;
+    coach_id?: string;
+    level?: string;
+    category?: string;
+    fide_id?: string;
+    custom_student_id?: string;
+    classes: number;
+    bonus_classes?: number;
+    amount: number;
+    slotsData?: Array<{ slotId: string; startDate?: string; endDate?: string | null }>;
+  }>;
+}) {
+  const session = await verifySession();
+  if (session.user.role !== 'owner' && session.user.role !== 'front_desk') {
+    throw new Error("Unauthorized");
+  }
+
+  if (!data.children || data.children.length < 2) {
+    throw new Error("Family / Group Enrollment requires at least 2 children.");
+  }
+
+  // Check for duplicate names within the submitted group itself
+  const seenNames = new Set<string>();
+  for (const child of data.children) {
+    const key = `${String(child.name || '').trim().toLowerCase()}::${child.dob || ''}`;
+    if (seenNames.has(key)) {
+      throw new Error(`Duplicate child in group: "${child.name}" appears twice.`);
+    }
+    seenNames.add(key);
+  }
+
+  const familyId = await resolveOrCreateFamily({
+    family_id: data.family_id,
+    email: data.email,
+    phone: data.phone,
+    parent_name: data.parent_name,
+    name: data.children[0]?.name,
+    consent_ops: data.consent_ops,
+    consent_mktg: data.consent_mktg,
+    centre_id: data.centre_id,
+  });
+
+  // Check against existing DB students before creating any records
+  for (const child of data.children) {
+    await checkDuplicateStudent(child.name, child.dob, familyId, data.allowDuplicate);
+  }
+
+  const tier = data.tier_id
+    ? await prisma.tier.findUnique({ where: { id: data.tier_id } })
+    : await prisma.tier.findFirst();
+
+  const createdStudents: any[] = [];
+  for (const child of data.children) {
+    const student = await createStudentRecordWithPackage(
+      {
+        name: child.name,
+        dob: child.dob,
+        gender: child.gender || 'Boy',
+        school: child.school || '',
+        centre_id: data.centre_id,
+        coach_id: child.coach_id || null,
+        level: child.level || 'Beginner 1',
+        category: child.category || 'Early Starts',
+        fide_id: child.fide_id || '',
+        parent_name: data.parent_name,
+        acquisition_source: data.acquisition_source,
+        package_size: Number(child.classes) || 0,
+        bonus_classes: Number(child.bonus_classes) || 0,
+        amount: Math.round(Number(child.amount) || 0),
+        discount_pct: Number(data.discount_pct) || 0,
+        is_family_shared: true,
+        start_date: data.start_date,
+        expiry_date: data.expiry_date,
+        payment_method: data.payment_method || 'cash',
+        payment_status: data.payment_status || 'paid',
+        payment_remarks: data.payment_remarks || '',
+        slotsData: child.slotsData || [],
+        flags: {
+          custom_student_id: child.custom_student_id || '',
+          reg_form_url: data.reg_form_url || '',
+          emirates_id_url: data.emirates_id_url || '',
+          payment_method: data.payment_method || 'cash',
+          payment_status: data.payment_status || 'paid',
+          payment_remarks: data.payment_remarks || '',
+          family_group_enrollment: true,
+        },
+      },
+      familyId,
+      tier
+    );
+    createdStudents.push({
+      id: student.id,
+      name: student.name,
+      custom_student_id: (student.flags as any)?.custom_student_id || '',
+      classes: Number(child.classes) || 0,
+      bonus_classes: Number(child.bonus_classes) || 0,
+      amount: Math.round(Number(child.amount) || 0),
+    });
+  }
+
+  await prisma.auditLog.create({
+    data: {
+      actor_id: session.user.id,
+      action: 'CREATE_FAMILY_GROUP_ENROLLMENT',
+      entity: 'families',
+      entity_id: familyId,
+      after: {
+        parent_name: data.parent_name,
+        centre_id: data.centre_id,
+        discount_pct: Number(data.discount_pct) || 0,
+        payment_method: data.payment_method || 'cash',
+        payment_status: data.payment_status || 'paid',
+        children: createdStudents,
+      }
+    }
+  }).catch(() => {});
+
+  return {
+    success: true,
+    familyId,
+    students: createdStudents,
+  };
 }
 
 export async function renewPackage(
@@ -2011,7 +2223,7 @@ export async function renewPackage(
       }
     }
 
-    if (slotsData && Array.isArray(slotsData)) {
+    if (slotsData && Array.isArray(slotsData) && slotsData.length > 0) {
       await prisma.enrollment.deleteMany({
         where: { student_id: studentId }
       });
@@ -2021,12 +2233,12 @@ export async function renewPackage(
           data: {
             student_id: studentId,
             slot_id: cleanId,
-            start_date: item.startDate ? new Date(item.startDate) : null,
-            end_date: item.endDate ? new Date(item.endDate) : null
+            start_date: item.startDate ? getDubaiDbDate(item.startDate) : null,
+            end_date: item.endDate ? getDubaiDbDate(item.endDate) : null
           }
         }).catch(err => console.warn("Auto enrollment skipped in renewPackage:", err));
       }
-    } else if (slotIds && Array.isArray(slotIds)) {
+    } else if (slotIds && Array.isArray(slotIds) && slotIds.length > 0) {
       await prisma.enrollment.deleteMany({
         where: { student_id: studentId }
       });
@@ -2101,8 +2313,9 @@ export async function renewSiblingPackage(
           classes_total: Number(alloc.classes),
           classes_remaining: Number(alloc.classes),
           discount_pct: Number(alloc.discountPct ?? 10),
+          is_family_shared: true,
           start_date: new Date(),
-          first_class_date: new Date(),
+          first_class_date: null,
           package_number: existingPkgsCount + 1,
         }
       });
@@ -2286,7 +2499,7 @@ export async function updatePackageDB(id: string, data: any) {
 
 export async function deleteAttendanceDB(id: string) {
   const session = await verifySession();
-  if (session.user.role !== 'owner' && session.user.role !== 'coach' && session.user.role !== 'front_desk') {
+  if (session.user.role !== 'owner' && session.user.role !== 'front_desk') {
     throw new Error("Unauthorized");
   }
   const before = await prisma.attendance.findUnique({ where: { id }, include: { student: true } });
@@ -2315,7 +2528,7 @@ export async function deleteAttendanceDB(id: string) {
 
 export async function updateAttendanceDB(id: string, status: string) {
   const session = await verifySession();
-  if (session.user.role !== 'owner' && session.user.role !== 'coach' && session.user.role !== 'front_desk') {
+  if (session.user.role !== 'owner' && session.user.role !== 'front_desk') {
     throw new Error("Unauthorized");
   }
   const before = await prisma.attendance.findUnique({ where: { id }, include: { slot: true } });

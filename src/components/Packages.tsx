@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { db } from '../lib/db';
 import { renewPackage, renewSiblingPackage, syncDatabaseToClient, saveStudentDB } from '../app/actions';
+import { getOfficialRateForPackageSize, computeVatBreakdown } from '../lib/pricing';
 import { useSearchParams } from 'next/navigation';
 
 interface PackagesProps {
@@ -20,7 +21,7 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
   const [selectedStudentId, setSelectedStudentId] = useState(studentIdParam);
   const [packageType, setPackageType] = useState('Renewal');
   const [packageSize, setPackageSize] = useState('12');
-  const [ratePerClass, setRatePerClass] = useState('100');
+  const [ratePerClass, setRatePerClass] = useState('135');
   const [discount, setDiscount] = useState('None');
   const [paymentMethod, setPaymentMethod] = useState('cash');
   const [paymentRemarks, setPaymentRemarks] = useState('');
@@ -155,15 +156,16 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
     }
   };
 
-  // Dynamically calculate total
+  // Dynamically calculate total with 5% VAT breakdown (B20)
   const getPackageTotal = () => {
     const classes = parseInt(packageSize) || 12;
-    const rate = parseFloat(ratePerClass) || 100;
+    const rate = parseFloat(ratePerClass) || getOfficialRateForPackageSize(classes);
     const baseTotal = classes * rate;
     const discountPct = discount === 'Sibling (10%)' ? 0.1 : 0;
-    const total = baseTotal * (1 - discountPct);
-    const text = `Total: AED ${total.toLocaleString()} · ${classes} × AED ${rate} · VAT tracked separately`;
-    return { classes, total, text };
+    const total = Math.round(baseTotal * (1 - discountPct));
+    const vatInfo = computeVatBreakdown(total);
+    const text = `Ex-VAT: AED ${total.toLocaleString()} (${classes} × AED ${rate}${discountPct > 0 ? ', 10% sibling discount' : ''}) · 5% VAT: AED ${vatInfo.vat.toLocaleString()} · Total incl. VAT: AED ${vatInfo.incVat.toLocaleString()}`;
+    return { classes, total, vat: vatInfo.vat, incVat: vatInfo.incVat, text };
   };
 
   const calculatedDetails = getPackageTotal();
@@ -321,7 +323,7 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
       });
       const tierId = matchedTier?.id || tiers[0]?.id || 'tier-12-class';
 
-      if (isFamilyShared && siblingAllocations.length > 1) {
+      if ((isFamilyShared || discount === 'Sibling (10%)') && siblingAllocations.length > 1) {
         await renewSiblingPackage(
           tierId,
           packageType.toLowerCase() as any,
@@ -566,11 +568,29 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
                 type="number"
                 min="1"
                 value={packageSize} 
-                onChange={e => setPackageSize(e.target.value)}
+                onChange={e => {
+                  const val = e.target.value;
+                  setPackageSize(val);
+                  const num = parseInt(val, 10);
+                  if (num > 0) setRatePerClass(String(getOfficialRateForPackageSize(num)));
+                }}
                 required
-                className="bg-white border border-line rounded-lg px-3 py-2.5 text-xs text-ink outline-none"
+                className="bg-white border border-line rounded-lg px-3 py-2.5 text-xs text-ink outline-none font-mono"
               />
             </div>
+
+            {selectedStudentId && (() => {
+              const stu = students.find(s => s.id === selectedStudentId);
+              const unbilledPkgs = (db.getPackages() as any[]).filter(p => p.student_id === selectedStudentId && p.kind === 'unbilled');
+              const owedCls = unbilledPkgs.reduce((s, p) => s + Math.abs(Math.min(0, p.classes_remaining)), 0);
+              const owedVal = (stu?.flags as any)?.unpaid_value || (owedCls * (parseFloat(ratePerClass) || 135));
+              if (owedCls <= 0) return null;
+              return (
+                <div className="col-span-1 md:col-span-2 p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 font-semibold">
+                  ⚠ {stu?.name} currently owes <b>{owedCls} unbilled class{owedCls === 1 ? '' : 'es'}</b> (est. AED {Math.round(owedVal).toLocaleString()}). These will be settled automatically from this renewal.
+                </div>
+              );
+            })()}
 
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-bold text-ink">Rate per class (AED) *</label>
@@ -713,7 +733,13 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
               type="checkbox"
               id="isFamilyShared"
               checked={isFamilyShared}
-              onChange={(e) => setIsFamilyShared(e.target.checked)}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setIsFamilyShared(checked);
+                if (checked && discount !== 'Sibling (10%)') {
+                  setDiscount('Sibling (10%)');
+                }
+              }}
               className="rounded border-line text-forest focus:ring-forest w-4 h-4 cursor-pointer"
             />
             <label htmlFor="isFamilyShared" className="text-xs font-bold text-ink cursor-pointer select-none flex items-center gap-1.5">
@@ -728,7 +754,7 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
         </div>
 
         {/* SIBLING TAGGING & SPLIT ALLOCATION SECTION */}
-        {discount === 'Sibling (10%)' && (
+        {(discount === 'Sibling (10%)' || isFamilyShared) && (
           <div className="space-y-4 p-5 rounded-xl bg-amber-50/40 border border-amber-200/80">
             <div className="flex flex-wrap justify-between items-center gap-2 border-b border-amber-200 pb-3">
               <div>
@@ -806,13 +832,23 @@ export const Packages: React.FC<PackagesProps> = ({ currentUser, activeCentre })
                 className="bg-white border border-line rounded-lg px-3 py-1.5 text-xs text-ink outline-none flex-1 max-w-sm"
               >
                 <option value="">+ Add Sibling Student...</option>
-                {db.getStudents()
-                  .filter(s => !siblingAllocations.some(a => a.studentId === s.id))
-                  .map(s => (
-                    <option key={s.id} value={s.id}>
-                      {s.name.toUpperCase()} ({s.parent_name ? `Parent: ${s.parent_name}` : getCentreName(s.centre_id)})
-                    </option>
-                  ))}
+                {(() => {
+                  const selectedStu = db.getStudents().find(s => s.id === selectedStudentId);
+                  return db.getStudents()
+                    .filter(s => {
+                      if (siblingAllocations.some(a => a.studentId === s.id)) return false;
+                      if (!selectedStu) return false;
+                      if (selectedStu.family_id && s.family_id) {
+                        return s.family_id === selectedStu.family_id;
+                      }
+                      return Boolean(selectedStu.parent_name && s.parent_name && s.parent_name.trim().toLowerCase() === selectedStu.parent_name.trim().toLowerCase());
+                    })
+                    .map(s => (
+                      <option key={s.id} value={s.id}>
+                        {s.flags?.custom_student_id ? `[${s.flags.custom_student_id}] ` : ''}{s.name.toUpperCase()} — {getCentreName(s.centre_id)}
+                      </option>
+                    ));
+                })()}
               </select>
 
               <button

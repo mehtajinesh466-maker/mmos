@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../lib/db';
 import type { User, Student, Package, ScheduleSlot, Attendance as AttendanceType, Coach } from '../lib/db';
 import { logAttendance, syncDatabaseToClient, toggleSummerCampSlot, enrollStudent, unenrollStudent } from '../app/actions';
+import { getDubaiDateString, getDubaiDaysDiff } from '../lib/date';
 
 interface AttendanceProps {
   currentUser: User;
@@ -37,7 +38,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
   };
 
   const [selectedDate, setSelectedDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
+    getDubaiDateString()
   );
   const [selectedCoachId, setSelectedCoachId] = useState<string>('');
   const [selectedCentre, setSelectedCentre] = useState<string>('All');
@@ -61,6 +62,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
   const [rosterSearch, setRosterSearch] = useState('');
   const [rosterUpdating, setRosterUpdating] = useState(false);
   const [oneOffRoster, setOneOffRoster] = useState<Record<string, string[]>>({});
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   const loadData = () => {
     setStudents(db.getStudents());
@@ -118,10 +120,8 @@ export const Attendance: React.FC<AttendanceProps> = ({
     const initialBilledHours: Record<string, number> = {};
     attendance.forEach(a => {
       if (!a.date || !a.slot_id || !a.student_id) return;
-      const d = new Date(a.date);
-      const isoDate = !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : '';
-      const localDate = !isNaN(d.getTime()) ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
-      const isDateMatch = isoDate === selectedDate || localDate === selectedDate || (typeof a.date === 'string' && a.date.includes(selectedDate));
+      const dubaiDate = getDubaiDateString(a.date);
+      const isDateMatch = dubaiDate === selectedDate || (typeof a.date === 'string' && a.date.startsWith(selectedDate));
 
       if (isDateMatch) {
         const key = `${a.slot_id}-${a.student_id}`;
@@ -132,7 +132,25 @@ export const Attendance: React.FC<AttendanceProps> = ({
     });
     setMarkings(initialMarkings);
     setBilledHours(initialBilledHours);
+    setHasUnsavedChanges(false);
   }, [selectedDate, attendance]);
+
+  // Clear one-off walk-ins when selectedDate changes (B11)
+  useEffect(() => {
+    setOneOffRoster({});
+  }, [selectedDate]);
+
+  // Warn before leaving page with unsaved attendance changes (B09)
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedChanges) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges]);
 
   // Pre-fill class topic from existing attendance record when selected date or expanded slot changes
   useEffect(() => {
@@ -141,10 +159,8 @@ export const Attendance: React.FC<AttendanceProps> = ({
 
     const existingAtt = attendance.find(a => {
       if (a.slot_id !== activeSlotId) return false;
-      const d = new Date(a.date);
-      const isoDate = !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : '';
-      const localDate = !isNaN(d.getTime()) ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
-      return isoDate === selectedDate || localDate === selectedDate || (typeof a.date === 'string' && a.date.includes(selectedDate));
+      const dubaiDate = getDubaiDateString(a.date);
+      return dubaiDate === selectedDate || (typeof a.date === 'string' && a.date.startsWith(selectedDate));
     });
 
     if (existingAtt && existingAtt.topic) {
@@ -186,6 +202,21 @@ export const Attendance: React.FC<AttendanceProps> = ({
     }
   }, [activeCentre, currentUser.role, activeCoach?.centre_id]);
 
+  // B29: When centre filter changes for office staff, default coach to one teaching at that centre
+  useEffect(() => {
+    if (currentUser.role === 'coach' || selectedCentre === 'All' || slots.length === 0) return;
+    const currentCoachHasSlotInCentre = slots.some(s => s.centre_id === selectedCentre && s.coach_id === selectedCoachId);
+    if (!currentCoachHasSlotInCentre) {
+      const centreSlot = slots.find(s => s.centre_id === selectedCentre);
+      if (centreSlot) {
+        setSelectedCoachId(centreSlot.coach_id);
+      } else {
+        const centreCoach = coaches.find(c => c.centre_id === selectedCentre);
+        if (centreCoach) setSelectedCoachId(centreCoach.id);
+      }
+    }
+  }, [selectedCentre, slots, coaches, currentUser.role]);
+
   // Get Day of week from selected date
   const dayOfWeek = useMemo(() => {
     const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -210,15 +241,21 @@ export const Attendance: React.FC<AttendanceProps> = ({
     return map[day] || day;
   };
 
-  // Filter slots by selected coach, centre, and day of selectedDate
+  // Filter slots by selected coach, centre, and day of selectedDate (exclude empty "Mixed" placeholder slots, B52)
   const activeDaySlots = useMemo(() => {
+    const enrolledBySlot = new Set(enrollments.map(e => e.slot_id));
     return slots.filter(s => {
       if (s.coach_id !== activeCoachId) return false;
       if (normalizeDay(s.day) !== normalizeDay(dayOfWeek)) return false;
       if (selectedCentre !== 'All' && s.centre_id !== selectedCentre) return false;
+      const isMixed = (s.level || '').trim().toLowerCase() === 'mixed';
+      if (isMixed && !enrolledBySlot.has(s.id)) {
+        const hasAttOnDate = attendance.some(a => a.slot_id === s.id && getDubaiDateString(a.date) === selectedDate);
+        if (!hasAttOnDate) return false;
+      }
       return true;
     }).sort((a, b) => a.time.localeCompare(b.time));
-  }, [slots, activeCoachId, selectedCentre, dayOfWeek]);
+  }, [slots, enrollments, attendance, selectedDate, activeCoachId, selectedCentre, dayOfWeek]);
 
   // Auto-expand first slot
   useEffect(() => {
@@ -237,10 +274,15 @@ export const Attendance: React.FC<AttendanceProps> = ({
     return activePkgs.length === 0;
   };
 
-  // Roster logic per slot: uses explicit enrollments + any one-off walk-in/makeup students added for today
+  // Roster logic per slot: uses explicit enrollments + saved attendance for selectedDate (B08) + one-off walk-ins
   const getSlotRoster = (slot: ScheduleSlot) => {
     const slotEnrollments = enrollments.filter(e => e.slot_id === slot.id);
     const enrolledIds = new Set(slotEnrollments.map(e => e.student_id));
+    attendance.forEach(a => {
+      if (a.slot_id === slot.id && getDubaiDateString(a.date) === selectedDate) {
+        enrolledIds.add(a.student_id);
+      }
+    });
     (oneOffRoster[slot.id] || []).forEach(id => enrolledIds.add(id));
     return students.filter(s => enrolledIds.has(s.id));
   };
@@ -345,30 +387,21 @@ export const Attendance: React.FC<AttendanceProps> = ({
     return 'Unknown Centre';
   };
 
+  const isCoachDateLocked = currentUser.role === 'coach' && getDubaiDaysDiff(selectedDate) > 1;
+
   const handleMarkStatus = (slotId: string, studentId: string, status: 'present' | 'absent' | 'makeup' | 'informed') => {
-    // Block marking if the selected date is in the future
-    let backdateNote = '';
+    if (isCoachDateLocked) {
+      setSaveStatus('❌ Coaches can only mark attendance for today and yesterday.');
+      setTimeout(() => setSaveStatus(''), 5000);
+      return;
+    }
+    // Block marking if the selected date is in the future (Asia/Dubai)
     if (selectedDate) {
-      const today = new Date();
-      const [ty, tm, td] = [today.getFullYear(), today.getMonth() + 1, today.getDate()];
-      const [ay, am, ad] = selectedDate.split('-').map(Number);
-      const todayVal = ty * 10000 + tm * 100 + td;
-      const attVal  = ay * 10000 + am * 100 + ad;
-      if (attVal > todayVal) {
+      const todayStr = getDubaiDateString();
+      if (selectedDate > todayStr) {
         setSaveStatus(`❌ Error: Cannot log attendance for a future date (${selectedDate}).`);
         setTimeout(() => setSaveStatus(''), 5000);
         return;
-      }
-      if (attVal < todayVal && !hasExisting && slotMarkings.length > 0) {
-        const reason = window.prompt(
-          `⚠️ Backdating Warning: You are logging attendance for a past date (${selectedDate}).\nPlease enter a reason to confirm backdating:`
-        );
-        if (!reason || !reason.trim()) {
-          setSaveStatus('❌ Backdated attendance cancelled (a reason is required).');
-          setTimeout(() => setSaveStatus(''), 4000);
-          return;
-        }
-        backdateNote = `Backdated (${selectedDate}): ${reason.trim()}`;
       }
     }
 
@@ -379,6 +412,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
       ...prev,
       [key]: newStatus
     }));
+    setHasUnsavedChanges(true);
 
     if (newStatus === null || newStatus === 'absent' || newStatus === 'informed') {
       setBilledHours(prev => {
@@ -400,10 +434,8 @@ export const Attendance: React.FC<AttendanceProps> = ({
 
     const existingForSlotDate = attendance.filter(a => {
       if (a.slot_id !== slotId) return false;
-      const d = new Date(a.date);
-      const isoDate = !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : '';
-      const localDate = !isNaN(d.getTime()) ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
-      return isoDate === selectedDate || localDate === selectedDate || (typeof a.date === 'string' && a.date.includes(selectedDate));
+      const dubaiDate = getDubaiDateString(a.date);
+      return dubaiDate === selectedDate || (typeof a.date === 'string' && a.date.startsWith(selectedDate));
     });
 
     const editableMarkings = currentUser.role === 'coach'
@@ -424,20 +456,16 @@ export const Attendance: React.FC<AttendanceProps> = ({
     }
 
     const hasExisting = existingForSlotDate.length > 0;
-    // Ensure the attendance date is not in the future compared to today's local date
+    // Ensure the attendance date is not in the future compared to Asia/Dubai today
     let backdateNote = '';
     if (selectedDate) {
-      const today = new Date();
-      const [ty, tm, td] = [today.getFullYear(), today.getMonth() + 1, today.getDate()];
-      const [ay, am, ad] = selectedDate.split('-').map(Number);
-      const todayVal = ty * 10000 + tm * 100 + td;
-      const attVal  = ay * 10000 + am * 100 + ad;
-      if (attVal > todayVal) {
+      const todayStr = getDubaiDateString();
+      if (selectedDate > todayStr) {
         setSaveStatus(`❌ Error: Cannot log attendance for a future date (${selectedDate}).`);
         setTimeout(() => setSaveStatus(''), 5000);
         return;
       }
-      if (attVal < todayVal && !hasExisting && slotMarkings.length > 0) {
+      if (selectedDate < todayStr && !hasExisting && slotMarkings.length > 0) {
         const reason = window.prompt(
           `⚠️ Backdating Warning: You are logging attendance for a past date (${selectedDate}).\nPlease enter a reason to confirm backdating:`
         );
@@ -450,25 +478,29 @@ export const Attendance: React.FC<AttendanceProps> = ({
       }
     }
 
-    // Date floor validation: ensure attendance date is not prior to student's join date
+    if (isCoachDateLocked) {
+      setSaveStatus('❌ Coaches can only mark attendance for today and yesterday. Contact front desk for older dates.');
+      setTimeout(() => setSaveStatus(''), 5000);
+      return;
+    }
+
+    // B10: For backdating before join_date, prompt for reason instead of silently blocking
     for (const key of slotMarkings) {
       const studentId = key.substring(slotId.length + 1);
       const student = students.find(s => s.id === studentId);
-      if (!student) continue; // skip stale markings for removed students
+      if (!student) continue;
       if (student.join_date) {
-        // Parse as YYYY-MM-DD local date to avoid UTC midnight vs IST offset issues
-        const [jy, jm, jd] = (typeof student.join_date === 'string'
-          ? student.join_date.split('T')[0]
-          : new Date(student.join_date).toISOString().split('T')[0]
-        ).split('-').map(Number);
-        const [ay, am, ad] = selectedDate.split('-').map(Number);
-        const joinVal = jy * 10000 + jm * 100 + jd;
-        const attVal  = ay * 10000 + am * 100 + ad;
-        if (attVal < joinVal) {
-          const dateStr = `${jy}-${String(jm).padStart(2, '0')}-${String(jd).padStart(2, '0')}`;
-          setSaveStatus(`❌ Error: Cannot back-date class for ${student.name} before their join date (${dateStr}).`);
-          setTimeout(() => setSaveStatus(''), 5000);
-          return;
+        const joinStr = getDubaiDateString(student.join_date);
+        if (selectedDate < joinStr && !backdateNote && !hasExisting) {
+          const reason = window.prompt(
+            `⚠️ ${student.name} was registered on ${joinStr}, which is after ${selectedDate}.\nEnter a reason to allow back-dated attendance:`
+          );
+          if (!reason || !reason.trim()) {
+            setSaveStatus(`❌ Back-dated attendance cancelled for ${student.name}.`);
+            setTimeout(() => setSaveStatus(''), 5000);
+            return;
+          }
+          backdateNote = `Backdated before join (${selectedDate}): ${reason.trim()}`;
         }
       }
     }
@@ -510,7 +542,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
           const existingRecord = attendance.find(
             a => a.student_id === studentId &&
               a.slot_id === slot.id &&
-              new Date(a.date).toISOString().split('T')[0] === selectedDate
+              getDubaiDateString(a.date) === selectedDate
           );
 
           if (!existingRecord) {
@@ -553,8 +585,10 @@ export const Attendance: React.FC<AttendanceProps> = ({
         if (newCount > 0) parts.push(`${newCount} new`);
         if (updatedCount > 0) parts.push(`${updatedCount} updated`);
         setSaveStatus(`✓ Saved to database: ${parts.join(' · ')}.`);
+        setHasUnsavedChanges(false);
       } else if (queuedCount > 0) {
         setSaveStatus(`☁ Offline. Queued ${queuedCount} attendance records for later sync.`);
+        setHasUnsavedChanges(false);
       } else {
         setSaveStatus('✓ No changes — all markings already saved.');
       }
@@ -608,7 +642,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
               type="date"
               value={selectedDate}
               onChange={e => setSelectedDate(e.target.value)}
-              max={new Date().toISOString().split('T')[0]}
+              max={getDubaiDateString()}
               className="bg-white border border-line rounded-lg px-2 py-1 text-xs text-ink outline-none cursor-pointer"
             />
           </div>
@@ -718,7 +752,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
 
                   <div className="flex items-center gap-3">
                     <span className="text-[10px] font-bold text-muted-custom font-mono">
-                      {roster.length} expected · {Object.keys(markings).filter(k => k.startsWith(slot.id) && markings[k] !== null).length} marked
+                      {roster.length} expected · {roster.filter(s => { const v = markings[`${slot.id}-${s.id}`]; return v !== null && v !== undefined; }).length} marked
                     </span>
                     <span className="text-muted-custom text-xs">{isExpanded ? '▼' : '▶'}</span>
                   </div>
@@ -729,21 +763,27 @@ export const Attendance: React.FC<AttendanceProps> = ({
                   <div className="border-t border-line bg-canvas/10 p-4 space-y-4">
                     <div className="flex justify-between items-center pb-2 border-b border-line">
                       <span className="text-[10px] font-bold text-[#C4A249] tracking-wider uppercase">Class Roster</span>
-                      {currentUser.role !== 'coach' && (
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            setRosterSearch('');
                             setRosterModalSlot(slot);
                           }}
-                          className="bg-white border border-line hover:bg-canvas text-ink font-bold text-[10px] px-2.5 py-1 rounded shadow-sm transition-all"
+                          className="bg-white border border-line hover:bg-canvas text-ink font-bold text-[10px] px-2.5 py-1 rounded shadow-sm transition-all cursor-pointer"
                         >
-                          ⚙ Manage Class Roster
+                          {currentUser.role === 'coach' ? '+ Walk-in / Makeup (Today)' : '⚙ Manage Class Roster'}
                         </button>
-                      )}
+                      </div>
                     </div>
 
                     <div className="divide-y divide-line">
+                      {isCoachDateLocked && (
+                        <div className="mb-3 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                          ⚠ Coaches can only mark attendance for today and yesterday. Ask front desk to enter or update older dates.
+                        </div>
+                      )}
                       {roster.length === 0 ? (
                         <div className="py-6 text-center space-y-3">
                           <p className="text-xs text-muted-custom">No students enrolled in this class slot.</p>
@@ -795,7 +835,9 @@ export const Attendance: React.FC<AttendanceProps> = ({
                                     if (unpaidClasses > 0) {
                                       return (
                                         <p className="text-[9px] text-hot-custom font-bold mt-0.5">
-                                          ⚠ {unpaidClasses} {unpaidClasses === 1 ? 'class' : 'classes'} unbilled — AED {unpaidValue} owed
+                                          {currentUser.role === 'coach'
+                                            ? `⚠ ${unpaidClasses} ${unpaidClasses === 1 ? 'class' : 'classes'} unbilled`
+                                            : `⚠ ${unpaidClasses} ${unpaidClasses === 1 ? 'class' : 'classes'} unbilled — AED ${unpaidValue} owed`}
                                         </p>
                                       );
                                     }
@@ -1042,6 +1084,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
                     return (
                       <label key={student.id} className="flex items-center justify-between p-3.5 hover:bg-canvas/30 cursor-pointer transition-colors">
                         <div className="flex items-center gap-3">
+                          {currentUser.role !== 'coach' && (
                           <input
                              type="checkbox"
                              checked={isEnrolled}
@@ -1082,6 +1125,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
                              }}
                              className="w-4 h-4 rounded border-line text-forest focus:ring-forest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           />
+                          )}
                            <div>
                             <span className="font-bold text-xs text-ink block">
                               {student.name}

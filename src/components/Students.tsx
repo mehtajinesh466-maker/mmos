@@ -5,6 +5,7 @@ import { db } from '../lib/db';
 import type { User, Student, Package, Coach, Centre } from '../lib/db';
 import { exportTableToCSV, exportToPDF } from '../lib/export';
 import { computeStudentStatus, getStatusBadgeClasses, getPackageRate } from '../lib/segmentRules';
+import { getDubaiDaysDiff } from '../lib/date';
 import { saveStudentDB, deleteStudentDB, syncDatabaseToClient, linkSiblingFamily, updateStudentSlots, createScheduleSlot, deleteScheduleSlot, updateScheduleSlot } from '../app/actions';
 import { useSearchParams } from 'next/navigation';
 import { ZohoAutoFilter, ZohoFilterState } from './ZohoAutoFilter';
@@ -343,27 +344,44 @@ export const Students: React.FC<StudentsProps> = ({ currentUser, activeCentre })
 
   // ── Per-student computed metrics ─────────────────────────────────────────
   const enriched = useMemo(() => {
-    const today = new Date();
+    const coachSlotIds = new Set(
+      coachRecord ? slots.filter(sl => sl.coach_id === coachRecord.id).map(sl => sl.id) : []
+    );
+
     return students.map(s => {
-      // Active package
+      // Active package: paid packages stop at 0; unbilled tracked separately (B50)
       const pkgs = packages
         .filter(p => p.student_id === s.id && !p.frozen)
         .sort((a, b) => new Date(a.start_date || '').getTime() - new Date(b.start_date || '').getTime());
-      const classesLeft  = pkgs.reduce((sum, p) => sum + p.classes_remaining, 0);
-      const pkgSize      = pkgs.reduce((sum, p) => sum + p.classes_total + (p.bonus_classes || 0), 0);
+      const paidPkgs     = pkgs.filter(p => p.kind !== 'unbilled' && p.kind !== 'settled' && p.kind !== 'tournament');
+      const classesLeft  = paidPkgs.reduce((sum, p) => sum + Math.max(0, p.classes_remaining), 0);
+      const unbilledClasses = pkgs
+        .filter(p => p.kind === 'unbilled')
+        .reduce((sum, p) => sum + Math.abs(Math.min(0, p.classes_remaining)), 0);
+      const pkgSize      = paidPkgs.reduce((sum, p) => sum + p.classes_total + (p.bonus_classes || 0), 0);
       const completed    = Math.max(0, pkgSize - classesLeft);
 
-      // Days since last class
-      const daysSince    = s.last_attended
-        ? Math.max(0, Math.floor((today.getTime() - new Date(s.last_attended).getTime()) / 86400000))
+      // Attendance in last 30D / 90D and latest attendance date (Dubai time, B05 & B53)
+      const allStudentAtts = attendance.filter(a => a.student_id === s.id && ['present', 'absent', 'makeup'].includes(a.status));
+      const studentAtts = (currentUser.role === 'coach' && coachRecord)
+        ? allStudentAtts.filter(a => a.coach_id === coachRecord.id || coachSlotIds.has(a.slot_id))
+        : allStudentAtts;
+      const latestAttDate = allStudentAtts.length > 0
+        ? [...allStudentAtts].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date
+        : s.last_attended;
+      const latestCoachAttDate = studentAtts.length > 0
+        ? [...studentAtts].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date
+        : latestAttDate;
+      const effectiveLastDate = currentUser.role === 'coach' ? latestCoachAttDate : latestAttDate;
+
+      const daysSince    = effectiveLastDate
+        ? Math.max(0, getDubaiDaysDiff(effectiveLastDate))
         : 999;
 
-      // 30D / 90D classes calculated from real attendance (counting rows/sessions, status in ['present', 'absent', 'makeup'])
-      const studentAtts  = attendance.filter(a => a.student_id === s.id && ['present', 'absent', 'makeup'].includes(a.status));
       let cls30d = 0;
       let cls90d = 0;
       studentAtts.forEach(a => {
-        const diffDays = Math.floor((today.getTime() - new Date(a.date).getTime()) / 86400000);
+        const diffDays = getDubaiDaysDiff(a.date);
         const amt = typeof a.duration === 'number' ? a.duration : 1;
         if (diffDays >= -1 && diffDays <= 30) cls30d += amt;
         if (diffDays >= -1 && diffDays <= 90) cls90d += amt;
@@ -407,6 +425,7 @@ export const Students: React.FC<StudentsProps> = ({ currentUser, activeCentre })
         coachName: coach?.name || 'Unassigned',
         centreName: centre?.name || '—',
         classesLeft,
+        unbilledClasses,
         pkgSize,
         completed,
         daysSince: daysSince === 999 ? null : daysSince,
@@ -425,9 +444,14 @@ export const Students: React.FC<StudentsProps> = ({ currentUser, activeCentre })
   const filtered = useMemo(() => {
     let rows = enriched;
     
-    // Apply coach role isolation
+    // Apply coach role isolation: single source from coach's current timetable slots (B44, B49)
     if (currentUser.role === 'coach' && coachRecord) {
-      rows = rows.filter(r => r.coach_id === coachRecord.id);
+      const coachSlotIds = new Set(slots.filter(sl => sl.coach_id === coachRecord.id).map(sl => sl.id));
+      const enrolledIds = new Set(enrollments.filter(e => coachSlotIds.has(e.slot_id)).map(e => e.student_id));
+      rows = rows.filter(r =>
+        r.status !== 'inactive' &&
+        (coachSlotIds.size > 0 ? enrolledIds.has(r.id) : r.coach_id === coachRecord.id)
+      );
     }
 
     // 1. Date Enrolled Filter
@@ -534,19 +558,18 @@ export const Students: React.FC<StudentsProps> = ({ currentUser, activeCentre })
     });
   }, [enriched, zohoFilters, currentUser, coachRecord]);
 
-  // Coach-specific metrics
+  // Coach-specific metrics (computed directly from filtered list so header === rows, B49)
   const coachStats = useMemo(() => {
-    const coachStudents = enriched.filter(s => s.status !== 'inactive' && s.coach_id === (coachRecord?.id || ''));
-    const totalCount = coachStudents.length;
-    const engagedCount = coachStudents.filter(s => s.engagement === 'ENGAGED').length;
-    const slippingOrDormantCount = coachStudents.filter(s => s.engagement === 'SLIPPING' || s.engagement === 'DORMANT').length;
+    const totalCount = filtered.length;
+    const engagedCount = filtered.filter(s => s.engagement === 'ENGAGED').length;
+    const slippingOrDormantCount = filtered.filter(s => s.engagement === 'SLIPPING' || s.engagement === 'DORMANT').length;
     
     return {
       totalCount,
       engagedCount,
       slippingOrDormantCount
     };
-  }, [enriched, coachRecord]);
+  }, [filtered]);
 
   const toggleSort = (col: string) => {
     setZohoFilters(prev => ({
@@ -672,6 +695,9 @@ export const Students: React.FC<StudentsProps> = ({ currentUser, activeCentre })
                       <td className="py-4 px-4 text-muted-custom text-xs">{row.level || '—'}</td>
                       <td className={`py-4 px-4 text-right font-mono font-bold ${row.classesLeft <= 0 ? 'text-hot-custom' : 'text-ink'}`}>
                         {row.classesLeft}
+                        {row.unbilledClasses > 0 && (
+                          <span className="ml-1 text-[9px] font-bold text-hot-custom">({row.unbilledClasses} unbilled)</span>
+                        )}
                       </td>
                       <td className="py-4 px-4 text-right font-mono">{row.cls30d}</td>
                       <td className="py-4 px-4 text-right font-mono">{row.cls90d}</td>
@@ -822,7 +848,12 @@ export const Students: React.FC<StudentsProps> = ({ currentUser, activeCentre })
                     <td className="py-3 px-4 font-mono text-muted-custom whitespace-nowrap">{row.displayId}</td>
                     <td className="py-3 px-4 text-muted-custom whitespace-nowrap">{row.centreName}</td>
                     <td className="py-3 px-4 text-muted-custom whitespace-nowrap">{row.coachName}</td>
-                    <td className={`py-3 px-4 text-right font-mono font-bold ${row.classesLeft <= 0 ? 'text-hot-custom' : 'text-ink'}`}>{row.classesLeft}</td>
+                    <td className={`py-3 px-4 text-right font-mono font-bold ${row.classesLeft <= 0 ? 'text-hot-custom' : 'text-ink'}`}>
+                      {row.classesLeft}
+                      {row.unbilledClasses > 0 && (
+                        <span className="ml-1 text-[9px] font-bold text-hot-custom">({row.unbilledClasses} unbilled)</span>
+                      )}
+                    </td>
                     <td className="py-3 px-4 text-right font-mono text-muted-custom">{row.pkgSize}</td>
                     <td className="py-3 px-4 text-right font-mono">{row.cls30d}</td>
                     <td className="py-3 px-4 text-right font-mono">{row.cls90d}</td>

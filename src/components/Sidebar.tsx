@@ -251,7 +251,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           Centre Focus
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {(currentUser.role === 'owner' || currentUser.role === 'front_desk') && (
+          {(currentUser.role === 'owner' || currentUser.role === 'front_desk' || currentUser.role === 'coach') && (
             <button
               onClick={() => setActiveCentre('All')}
               className={`text-[11px] px-2.5 py-1 rounded-full border transition-all ${
@@ -265,20 +265,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
           {centres.map(c => {
             const isActive = activeCentre === c.id;
-            const isSoon = c.status === 'inactive';
             return (
               <button
                 key={c.id}
-                disabled={isSoon}
-                onClick={() => !isSoon && setActiveCentre(c.id)}
-                className={`text-[11px] px-2.5 py-1 rounded-full border transition-all ${
+                onClick={() => setActiveCentre(c.id)}
+                className={`text-[11px] px-2.5 py-1 rounded-full border transition-all cursor-pointer ${
                   isActive
                     ? 'bg-forest border-mint text-white font-medium'
                     : 'bg-white/5 border-white/5 text-[#CFE3DC] hover:bg-white/10 hover:text-white'
-                } ${isSoon ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
+                }`}
               >
                 {c.name}
-                {isSoon && <span className="text-[8px] text-brass ml-1 font-bold">2027</span>}
               </button>
             );
           })}

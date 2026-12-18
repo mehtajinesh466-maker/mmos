@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { db } from '../lib/db';
-import { registerStudent, syncDatabaseToClient, createScheduleSlot, deleteScheduleSlot, updateScheduleSlot } from '../app/actions';
+import { registerStudent, registerFamilyGroup, syncDatabaseToClient, createScheduleSlot, deleteScheduleSlot, updateScheduleSlot } from '../app/actions';
+import { getOfficialRateForPackageSize, computeVatBreakdown } from '../lib/pricing';
 import { useSearchParams } from 'next/navigation';
 
 interface RegistrationProps {
@@ -61,7 +62,7 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
     emergency_contact: '',
     package_size: '12',
     bonus_classes: '0',
-    rate_per_class: '100',
+    rate_per_class: '135',
     start_date: '',
     payment_method: 'cash',
     payment_status: 'paid',
@@ -102,6 +103,51 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
   const [saveStatus, setSaveStatus] = useState('');
   const [selectedSlotIds, setSelectedSlotIds] = useState<string[]>([]);
   const [studentIdAuto, setStudentIdAuto] = useState('BAY-363 (auto)');
+
+  // Family / Group Enrollment state
+  type GroupChild = {
+    uid: string;
+    name: string;
+    dobYear: string;
+    dobMonth: string;
+    dobDay: string;
+    gender: string;
+    coach_id: string;
+    level: string;
+    category: string;
+    school: string;
+    fide_id: string;
+    slotIds: string[];
+    classes: number;
+    bonus_classes: number;
+    amount: number;
+  };
+  const makeBlankChild = (idx: number): GroupChild => ({
+    uid: `child-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+    name: '',
+    dobYear: '',
+    dobMonth: '',
+    dobDay: '',
+    gender: 'Boy',
+    coach_id: '',
+    level: '',
+    category: '',
+    school: '',
+    fide_id: '',
+    slotIds: [],
+    classes: 6,
+    bonus_classes: 0,
+    amount: 600,
+  });
+
+  const [enrollmentMode, setEnrollmentMode] = useState<'single' | 'group'>('single');
+  const [groupDiscountPct, setGroupDiscountPct] = useState<string>('0');
+  const [groupExpiryDate, setGroupExpiryDate] = useState<string>('');
+  const [groupAutoSplit, setGroupAutoSplit] = useState<boolean>(true);
+  const [groupChildren, setGroupChildren] = useState<GroupChild[]>([
+    makeBlankChild(0),
+    makeBlankChild(1),
+  ]);
   
   const handleToggleSlot = (slotId: string) => {
     setSelectedSlotIds(prev => 
@@ -118,7 +164,7 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
   const [dobMonth, setDobMonth] = useState('');
   const [dobDay, setDobDay] = useState('');
 
-  const years = Array.from({ length: 30 }, (_, i) => String(2026 - i));
+  const years = Array.from({ length: 80 }, (_, i) => String(2026 - i));
   const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const days = Array.from({ length: 31 }, (_, i) => String(i + 1));
 
@@ -177,10 +223,13 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
       )
     : visibleCoaches;
 
-  const availableSlots = localSlots.filter(s => 
-    s.centre_id === formData.centre_id && 
-    (!formData.coach_id || s.coach_id === formData.coach_id)
-  );
+  const availableSlots = localSlots.filter(s => {
+    if (s.centre_id !== formData.centre_id) return false;
+    if (formData.coach_id && s.coach_id !== formData.coach_id) return false;
+    const lvl = (s.level || '').trim().toLowerCase();
+    if (!lvl || lvl === 'beginner' || lvl.includes('bootcamp')) return false;
+    return true;
+  });
 
   const openAddSlot = () => {
     setEditingSlot(null);
@@ -290,25 +339,88 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
     const { name, value, type } = e.target;
     const checked = type === 'checkbox' ? (e.target as HTMLInputElement).checked : undefined;
     
-    setFormData(prev => ({
-      ...prev,
-      [name]: type === 'checkbox' ? checked : value
-    }));
+    setFormData(prev => {
+      const next: any = {
+        ...prev,
+        [name]: type === 'checkbox' ? checked : value
+      };
+      if (name === 'package_size') {
+        next.rate_per_class = String(getOfficialRateForPackageSize(parseInt(value, 10) || 12));
+      }
+      return next;
+    });
   };
 
   const getPackageTotalDetails = () => {
     const classes = parseInt(formData.package_size) || 12;
-    const rate = parseFloat(formData.rate_per_class) || 100;
+    const rate = parseFloat(formData.rate_per_class) || getOfficialRateForPackageSize(classes);
     const baseTotal = classes * rate;
-    const finalTotal = baseTotal;
+    const isSiblingDiscount = enrollmentMode === 'single' && (formData.sibling === 'Yes' || Boolean(selectedFamilyId));
+    const discount = enrollmentMode === 'group'
+      ? (parseFloat(groupDiscountPct) || 0)
+      : (isSiblingDiscount ? 10 : 0);
+    const discountedExVat = Math.round(baseTotal * (1 - discount / 100));
+    const vatInfo = computeVatBreakdown(discountedExVat);
 
     return {
-      total: finalTotal,
-      text: `Package total: AED ${finalTotal.toLocaleString()} · ${classes} × AED ${rate}`
+      total: discountedExVat,
+      baseTotal,
+      discount,
+      vat: vatInfo.vat,
+      incVat: vatInfo.incVat,
+      text: discount > 0
+        ? `Ex-VAT: AED ${discountedExVat.toLocaleString()} (${classes} × AED ${rate}, ${discount}% sibling discount) · 5% VAT: AED ${vatInfo.vat.toLocaleString()} · Total incl. VAT: AED ${vatInfo.incVat.toLocaleString()}`
+        : `Ex-VAT: AED ${discountedExVat.toLocaleString()} (${classes} × AED ${rate}) · 5% VAT: AED ${vatInfo.vat.toLocaleString()} · Total incl. VAT: AED ${vatInfo.incVat.toLocaleString()}`
     };
   };
 
   const packageDetails = getPackageTotalDetails();
+
+  const applyEvenSplit = (childrenList: GroupChild[]) => {
+    const count = childrenList.length || 1;
+    const totalCls = Math.max(1, parseInt(formData.package_size) || 12);
+    const totalBonus = Math.max(0, parseInt(formData.bonus_classes) || 0);
+    const totalAmt = packageDetails.total;
+
+    const baseCls = Math.floor(totalCls / count);
+    const remCls = totalCls % count;
+    const baseBonus = Math.floor(totalBonus / count);
+    const remBonus = totalBonus % count;
+    const baseAmt = Math.floor(totalAmt / count);
+    const remAmt = totalAmt - baseAmt * count;
+
+    return childrenList.map((c, idx) => ({
+      ...c,
+      classes: baseCls + (idx < remCls ? 1 : 0),
+      bonus_classes: baseBonus + (idx < remBonus ? 1 : 0),
+      amount: baseAmt + (idx === 0 ? remAmt : 0),
+    }));
+  };
+
+  useEffect(() => {
+    if (enrollmentMode === 'group' && groupAutoSplit) {
+      setGroupChildren(prev => applyEvenSplit(prev));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enrollmentMode, groupAutoSplit, formData.package_size, formData.bonus_classes, formData.rate_per_class, groupDiscountPct, groupChildren.length]);
+
+  const formatChildDob = (c: GroupChild) => {
+    if (!c.dobYear || !c.dobMonth || !c.dobDay) return '';
+    const monthIdx = months.indexOf(c.dobMonth) + 1;
+    const monthStr = monthIdx < 10 ? `0${monthIdx}` : `${monthIdx}`;
+    const dayNum = parseInt(c.dobDay, 10);
+    const dayStr = dayNum < 10 ? `0${dayNum}` : `${dayNum}`;
+    return `${c.dobYear}-${monthStr}-${dayStr}`;
+  };
+
+  const groupAllocatedClasses = groupChildren.reduce((s, c) => s + (Number(c.classes) || 0), 0);
+  const groupAllocatedBonus = groupChildren.reduce((s, c) => s + (Number(c.bonus_classes) || 0), 0);
+  const groupAllocatedAmount = groupChildren.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+  const groupTargetClasses = parseInt(formData.package_size) || 12;
+  const groupTargetBonus = parseInt(formData.bonus_classes) || 0;
+
+  const baseAutoPrefix = formData.centre_id === jltCentre?.id ? 'JLT' : 'BAY';
+  const baseAutoNum = parseInt(studentIdAuto.replace(/\D/g, ''), 10) || 101;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -321,6 +433,106 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
       || tiers.find(t => t.name.includes(classesNum)) 
       || tiers[0];
     const tierId = matchingTier ? matchingTier.id : '';
+
+    if (enrollmentMode === 'group') {
+      if (groupChildren.length < 2) {
+        setSaveStatus('❌ Error: Group enrollment requires at least 2 children.');
+        setIsSubmitting(false);
+        return;
+      }
+      for (let i = 0; i < groupChildren.length; i++) {
+        const c = groupChildren[i];
+        if (!c.name.trim() || !c.dobYear || !c.dobMonth || !c.dobDay || !c.coach_id || !c.level || !c.category) {
+          setSaveStatus(`❌ Error: Please complete all required fields (Name, DOB, Coach, Level, Category) for Child ${i + 1}.`);
+          setIsSubmitting(false);
+          return;
+        }
+      }
+      if (groupAllocatedClasses !== groupTargetClasses) {
+        setSaveStatus(`❌ Error: Split classes (${groupAllocatedClasses}) must equal total package size (${groupTargetClasses}).`);
+        setIsSubmitting(false);
+        return;
+      }
+
+      try {
+        const res = await registerFamilyGroup({
+          centre_id: formData.centre_id,
+          parent_name: formData.parent_name,
+          phone: formData.phone,
+          email: formData.email,
+          family_id: selectedFamilyId || undefined,
+          acquisition_source: formData.acquisition_source,
+          consent_ops: formData.consent_ops,
+          consent_mktg: formData.consent_mktg,
+          tier_id: tierId,
+          discount_pct: parseFloat(groupDiscountPct) || 0,
+          start_date: formData.start_date || undefined,
+          expiry_date: groupExpiryDate || undefined,
+          payment_method: formData.payment_method || 'cash',
+          payment_status: formData.payment_status || 'paid',
+          payment_remarks: formData.payment_remarks || '',
+          reg_form_url: regFormUrl,
+          emirates_id_url: emiratesIdUrl,
+          children: groupChildren.map((c, idx) => ({
+            name: c.name.trim(),
+            dob: formatChildDob(c),
+            gender: c.gender,
+            school: c.school,
+            coach_id: c.coach_id,
+            level: c.level || 'Beginner 1',
+            category: c.category || 'Early Starts',
+            fide_id: c.fide_id,
+            custom_student_id: `${baseAutoPrefix}-${baseAutoNum + idx}`,
+            classes: Number(c.classes) || 0,
+            bonus_classes: Number(c.bonus_classes) || 0,
+            amount: Math.round(Number(c.amount) || 0),
+            slotsData: c.slotIds.map(slotId => ({
+              slotId,
+              startDate: formData.start_date || new Date().toISOString().split('T')[0],
+              endDate: null
+            }))
+          }))
+        });
+
+        const freshData = await syncDatabaseToClient();
+        db.syncFromNeon(freshData);
+        setLocalSlots(db.getScheduleSlots ? db.getScheduleSlots() : []);
+
+        const summaryList = res.students
+          .map((s: any) => `${s.name} (${s.custom_student_id || s.id.slice(0, 6)}: ${s.classes}${s.bonus_classes ? `+${s.bonus_classes}` : ''} cls / AED ${s.amount})`)
+          .join(' · ');
+        setSaveStatus(`✓ Family group registered (${res.students.length} students): ${summaryList}`);
+        setRegFormUrl('');
+        setEmiratesIdUrl('');
+        setSelectedFamilyId('');
+        setSelectedSiblingName('');
+        setGroupDiscountPct('0');
+        setGroupExpiryDate('');
+        setGroupAutoSplit(true);
+        setGroupChildren([makeBlankChild(0), makeBlankChild(1)]);
+        setFormData(prev => ({
+          ...prev,
+          parent_name: '',
+          phone: '',
+          email: '',
+          emergency_contact: '',
+          package_size: '12',
+          bonus_classes: '0',
+          rate_per_class: '100',
+          payment_method: 'cash',
+          payment_status: 'paid',
+          payment_remarks: '',
+        }));
+      } catch (error: any) {
+        console.error(error);
+        setSaveStatus('❌ Error: ' + error.message);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } finally {
+        setIsSubmitting(false);
+        setTimeout(() => setSaveStatus(''), 15000);
+      }
+      return;
+    }
 
     // Map fields to match action expectation
     const payload = {
@@ -344,6 +556,8 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
       consent_mktg: formData.consent_mktg,
       photo_url: photoUrl,
       family_id: selectedFamilyId || undefined,
+      sibling: formData.sibling,
+      discount_pct: packageDetails.discount,
       payment_method: formData.payment_method,
       payment_status: formData.payment_status || 'paid',
       payment_remarks: formData.payment_remarks,
@@ -379,6 +593,7 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
 
       // T5: confirmation receipt with student name and ID
       setSaveStatus(`✓ ${savedStudent.name} registered successfully! Student ID: ${displayId}`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       // T4: reflect the real ID on the form header
       setStudentIdAuto(`${displayId.startsWith('JLT') ? 'JLT' : 'BAY'}-??? (auto)`);
       setPhotoUrl('');
@@ -416,6 +631,7 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
     } catch (error: any) {
       console.error(error);
       setSaveStatus('❌ Error: ' + error.message);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setIsSubmitting(false);
       setTimeout(() => setSaveStatus(''), 15000);
@@ -433,10 +649,14 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
         </div>
 
         <div>
-          <select className="bg-white border border-line rounded-lg px-3 py-1 text-xs text-ink outline-none">
-            <option>All centres</option>
-            <option>Bay Avenue</option>
-            <option>JLT</option>
+          <select
+            value={formData.centre_id}
+            onChange={e => setFormData(prev => ({ ...prev, centre_id: e.target.value }))}
+            className="bg-white border border-line rounded-lg px-3 py-1 text-xs text-ink outline-none"
+          >
+            {visibleCentres.map(c => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
           </select>
         </div>
       </div>
@@ -458,7 +678,42 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
       {/* Form Container */}
       <form onSubmit={handleSubmit} className="bg-surface border border-line rounded-[14px] p-8 shadow-sm space-y-8">
         
-        {/* STUDENT SECTION */}
+        {/* ENROLLMENT MODE TOGGLE */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-canvas/70 border border-line rounded-xl p-4">
+          <div>
+            <div className="text-xs font-bold text-ink">Enrollment Mode</div>
+            <div className="text-[11px] text-muted-custom">
+              Use Family / Group Enrollment to register siblings together and split one initial package at sign-up.
+            </div>
+          </div>
+          <div className="inline-flex rounded-lg border border-line bg-white p-1 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setEnrollmentMode('single')}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                enrollmentMode === 'single'
+                  ? 'bg-forest text-white shadow-sm'
+                  : 'text-muted-custom hover:text-ink'
+              }`}
+            >
+              Single Student
+            </button>
+            <button
+              type="button"
+              onClick={() => setEnrollmentMode('group')}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                enrollmentMode === 'group'
+                  ? 'bg-forest text-white shadow-sm'
+                  : 'text-muted-custom hover:text-ink'
+              }`}
+            >
+              Family / Group ({groupChildren.length})
+            </button>
+          </div>
+        </div>
+
+        {enrollmentMode === 'single' ? (
+        /* STUDENT SECTION */
         <div className="space-y-4">
           <h3 className="text-xs font-bold text-[#C4A249] tracking-wider uppercase border-b border-line pb-2">STUDENT</h3>
           
@@ -661,24 +916,6 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
                             <div className="text-[9px] text-muted-custom">Coach: {coachName}</div>
                           </div>
                         </label>
-                        <div className="flex items-center gap-1.5 ml-2">
-                          <button
-                            type="button"
-                            onClick={() => openEditSlot(slot)}
-                            title="Edit Slot"
-                            className="p-1 text-xs hover:bg-canvas rounded transition-all cursor-pointer"
-                          >
-                            ✏️
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSlotClick(slot.id)}
-                            title="Delete Slot"
-                            className="p-1 text-xs hover:bg-canvas rounded text-red-600 transition-all cursor-pointer"
-                          >
-                            🗑️
-                          </button>
-                        </div>
                       </div>
                       
                       {isChecked && (
@@ -729,6 +966,297 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
           </div>
 
         </div>
+        ) : (
+        /* FAMILY / GROUP ENROLLMENT CHILDREN SECTION */
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-2">
+            <div>
+              <h3 className="text-xs font-bold text-[#C4A249] tracking-wider uppercase">
+                CHILDREN IN FAMILY GROUP ({groupChildren.length})
+              </h3>
+              <p className="text-[11px] text-muted-custom mt-0.5">
+                All children below share the same family billing account, centre, parent details, and split the first package.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setGroupAutoSplit(true);
+                setGroupChildren(prev => [...prev, makeBlankChild(prev.length)]);
+              }}
+              className="bg-forest hover:bg-forest/90 text-white text-xs font-bold px-3 py-1.5 rounded-lg transition-all cursor-pointer"
+            >
+              + Add Child
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-1.5 max-w-xs">
+            <label className="text-xs font-bold text-ink">Centre *</label>
+            <select
+              name="centre_id"
+              value={formData.centre_id}
+              onChange={handleChange}
+              required
+              className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none"
+            >
+              {visibleCentres.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+
+          <div className="space-y-4">
+            {groupChildren.map((child, idx) => {
+              const childAvailableSlots = localSlots.filter(s =>
+                s.centre_id === formData.centre_id &&
+                (!child.coach_id || s.coach_id === child.coach_id)
+              );
+              const updateChild = (patch: Partial<GroupChild>) => {
+                setGroupChildren(prev => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
+              };
+              const toggleChildSlot = (slotId: string) => {
+                updateChild({
+                  slotIds: child.slotIds.includes(slotId)
+                    ? child.slotIds.filter(id => id !== slotId)
+                    : [...child.slotIds, slotId]
+                });
+              };
+
+              return (
+                <div key={child.uid} className="bg-canvas/40 border border-line rounded-xl p-5 space-y-4">
+                  <div className="flex items-center justify-between border-b border-line pb-2.5">
+                    <div className="flex items-center gap-2.5">
+                      <span className="bg-forest text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                        Child {idx + 1}
+                      </span>
+                      <span className="text-xs font-mono text-muted-custom">
+                        ID: {baseAutoPrefix}-{baseAutoNum + idx} (auto)
+                      </span>
+                    </div>
+                    {groupChildren.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() => setGroupChildren(prev => prev.filter((_, i) => i !== idx))}
+                        className="text-xs font-bold text-red-600 hover:text-red-800 cursor-pointer"
+                      >
+                        Remove Child
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="flex flex-col gap-1">
+                      <label className="text-xs font-bold text-ink">Full name *</label>
+                      <input
+                        type="text"
+                        value={child.name}
+                        onChange={e => updateChild({ name: e.target.value })}
+                        required
+                        placeholder={`Child ${idx + 1} full name`}
+                        className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <label className="text-xs font-bold text-ink">Date of birth *</label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <select
+                          value={child.dobYear}
+                          onChange={e => updateChild({ dobYear: e.target.value })}
+                          required
+                          className="bg-white border border-line rounded-lg px-1.5 py-2 text-xs text-ink outline-none"
+                        >
+                          <option value="">Year</option>
+                          {years.map(y => <option key={y} value={y}>{y}</option>)}
+                        </select>
+                        <select
+                          value={child.dobMonth}
+                          onChange={e => updateChild({ dobMonth: e.target.value })}
+                          required
+                          className="bg-white border border-line rounded-lg px-1.5 py-2 text-xs text-ink outline-none"
+                        >
+                          <option value="">Month</option>
+                          {months.map(m => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                        <select
+                          value={child.dobDay}
+                          onChange={e => updateChild({ dobDay: e.target.value })}
+                          required
+                          className="bg-white border border-line rounded-lg px-1.5 py-2 text-xs text-ink outline-none"
+                        >
+                          <option value="">Day</option>
+                          {days.map(d => <option key={d} value={d}>{d}</option>)}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <label className="text-xs font-bold text-ink">Gender</label>
+                      <select
+                        value={child.gender}
+                        onChange={e => updateChild({ gender: e.target.value })}
+                        className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none"
+                      >
+                        <option value="Boy">Boy</option>
+                        <option value="Girl">Girl</option>
+                      </select>
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <label className="text-xs font-bold text-ink">Assigned coach *</label>
+                      <select
+                        value={child.coach_id}
+                        onChange={e => updateChild({ coach_id: e.target.value, slotIds: [] })}
+                        required
+                        className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none"
+                      >
+                        <option value="">Select...</option>
+                        {filteredCoaches.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <label className="text-xs font-bold text-ink">Performance Level *</label>
+                      <select
+                        value={child.level}
+                        onChange={e => updateChild({ level: e.target.value })}
+                        required
+                        className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none"
+                      >
+                        <option value="">Select Level...</option>
+                        <option value="Beginner 1">Beginner 1</option>
+                        <option value="Beginner 2">Beginner 2</option>
+                        <option value="Intermediate 1">Intermediate 1</option>
+                        <option value="Intermediate 2">Intermediate 2</option>
+                        <option value="Advanced">Advanced</option>
+                        <option value="FIDE">FIDE</option>
+                      </select>
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <label className="text-xs font-bold text-ink">Age Level (Category) *</label>
+                      <select
+                        value={child.category}
+                        onChange={e => updateChild({ category: e.target.value })}
+                        required
+                        className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none"
+                      >
+                        <option value="">Select Category...</option>
+                        <option value="Early Starts">Early Starts</option>
+                        <option value="Intermediate">Intermediate</option>
+                        <option value="Advanced">Advanced</option>
+                      </select>
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <label className="text-xs font-bold text-ink">School</label>
+                      <input
+                        type="text"
+                        value={child.school}
+                        onChange={e => updateChild({ school: e.target.value })}
+                        placeholder="e.g. GEMS Wellington"
+                        className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <label className="text-xs font-bold text-ink">FIDE ID (if any)</label>
+                      <input
+                        type="text"
+                        value={child.fide_id}
+                        onChange={e => updateChild({ fide_id: e.target.value })}
+                        placeholder="Optional"
+                        className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Per-Child Package Split Allocation */}
+                  <div className="bg-amber-50/60 border border-amber-200 rounded-lg p-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[11px] font-bold text-ink">Allocated Classes *</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={child.classes}
+                        onChange={e => {
+                          setGroupAutoSplit(false);
+                          updateChild({ classes: Math.max(0, parseInt(e.target.value, 10) || 0) });
+                        }}
+                        className="bg-white border border-line rounded-lg px-2.5 py-1.5 text-xs text-ink font-mono outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[11px] font-bold text-ink">Allocated Bonus</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={child.bonus_classes}
+                        onChange={e => {
+                          setGroupAutoSplit(false);
+                          updateChild({ bonus_classes: Math.max(0, parseInt(e.target.value, 10) || 0) });
+                        }}
+                        className="bg-white border border-line rounded-lg px-2.5 py-1.5 text-xs text-ink font-mono outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[11px] font-bold text-ink">Allocated Amount (AED)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={child.amount}
+                        onChange={e => {
+                          setGroupAutoSplit(false);
+                          updateChild({ amount: Math.max(0, parseFloat(e.target.value) || 0) });
+                        }}
+                        className="bg-white border border-line rounded-lg px-2.5 py-1.5 text-xs text-ink font-mono outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Per-Child Weekly Slots */}
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-ink">Weekly Class Slots for Child {idx + 1}</label>
+                    {childAvailableSlots.length === 0 ? (
+                      <p className="text-[11px] italic text-muted-custom">
+                        No slots available for this Centre / Coach yet.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                        {childAvailableSlots.map(slot => {
+                          const slotCoach = coaches.find(c => c.id === slot.coach_id);
+                          const isChecked = child.slotIds.includes(slot.id);
+                          return (
+                            <label
+                              key={slot.id}
+                              className={`flex items-start gap-2 p-2 rounded-lg border text-xs cursor-pointer select-none ${
+                                isChecked ? 'bg-forest/5 border-forest' : 'bg-white border-line hover:bg-canvas'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleChildSlot(slot.id)}
+                                className="rounded border-line text-forest focus:ring-forest mt-0.5"
+                              />
+                              <div>
+                                <div className="font-bold text-ink">
+                                  {slot.day} · <span className="font-mono text-[10px]">{slot.time.split('::')[0]}</span>
+                                </div>
+                                <div className="text-[10px] text-muted-custom">
+                                  {slot.level} · {slotCoach ? slotCoach.name : 'Unknown'}
+                                </div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        )}
 
         {/* PARENT / GUARDIAN SECTION */}
         <div className="space-y-4">
@@ -953,6 +1481,31 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
               />
             </div>
 
+            {enrollmentMode === 'group' && (
+              <>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-bold text-ink">Group / Sibling Discount (%)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={groupDiscountPct}
+                    onChange={e => setGroupDiscountPct(e.target.value)}
+                    className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none font-mono"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-bold text-ink">Expiry date (Optional)</label>
+                  <input
+                    type="date"
+                    value={groupExpiryDate}
+                    onChange={e => setGroupExpiryDate(e.target.value)}
+                    className="bg-white border border-line rounded-lg px-3 py-2 text-xs text-ink outline-none"
+                  />
+                </div>
+              </>
+            )}
+
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-bold text-ink">Acquisition source</label>
               <select 
@@ -1014,8 +1567,28 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
           </div>
 
           {/* Package Calculation banner */}
-          <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 border-l-4 border-l-[#C4A249] text-xs font-semibold text-ink/90">
-            {packageDetails.text}
+          <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 border-l-4 border-l-[#C4A249] text-xs font-semibold text-ink/90 flex flex-wrap items-center justify-between gap-2">
+            <span>{packageDetails.text}</span>
+            {enrollmentMode === 'group' && (
+              <div className="flex items-center gap-3">
+                <span className={`font-mono ${groupAllocatedClasses === groupTargetClasses ? 'text-emerald-700' : 'text-red-600'}`}>
+                  Split: {groupAllocatedClasses}/{groupTargetClasses} cls
+                  {groupTargetBonus > 0 ? ` (+${groupAllocatedBonus}/${groupTargetBonus} bonus)` : ''} · AED {groupAllocatedAmount.toLocaleString()}/{packageDetails.total.toLocaleString()}
+                </span>
+                {!groupAutoSplit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroupAutoSplit(true);
+                      setGroupChildren(prev => applyEvenSplit(prev));
+                    }}
+                    className="bg-white border border-line hover:bg-canvas text-ink px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer"
+                  >
+                    Re-split evenly
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1169,7 +1742,11 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
             disabled={isSubmitting} 
             className="bg-forest hover:bg-forest/90 text-white font-semibold text-xs px-5 py-2.5 rounded-lg shadow transition-all"
           >
-            {isSubmitting ? 'Registering...' : 'Register student'}
+            {isSubmitting
+              ? 'Registering...'
+              : enrollmentMode === 'group'
+                ? `Register Family Group (${groupChildren.length} students)`
+                : 'Register student'}
           </button>
         </div>
 

@@ -6,6 +6,7 @@ import type { User, Student, Package, Coach, Centre } from '../lib/db';
 import { updateInvoiceDB, deleteInvoiceDB, syncDatabaseToClient } from '../app/actions';
 import { exportTableToCSV, exportToPDF } from '../lib/export';
 import { computeStudentStatus, getStatusBadgeClasses, getPackageRate } from '../lib/segmentRules';
+import { getDubaiDateString } from '../lib/date';
 import * as XLSX from 'xlsx';
 interface PaymentUnbilledRegisterProps {
   currentUser: User;
@@ -118,28 +119,34 @@ export const PaymentUnbilledRegister: React.FC<PaymentUnbilledRegisterProps> = (
       const numPart = s.fide_id || s.id.replace(/\D/g, '').slice(0, 3) || '000';
       const displayId = s.flags?.custom_student_id || `${prefix}-${numPart}`;
 
-      // Overdue Classes and Value from flags
-      const overdueClasses = (s.flags as any)?.unpaid_classes || 0;
-      const overdueValue = (s.flags as any)?.unpaid_value || 0;
-
-      // Rate per class: if overdueValue and overdueClasses exist, compute. Else fallback.
+      // Overdue Classes and Value from student's own unbilled packages (avoids family double-counting, B21)
+      const ownUnbilledPkgs = packages.filter(p => p.student_id === s.id && p.kind === 'unbilled');
+      const ownOverdueClasses = ownUnbilledPkgs.reduce((sum, p) => sum + Math.abs(Math.min(0, p.classes_remaining)), 0);
+      const overdueClasses = ownUnbilledPkgs.length > 0 ? ownOverdueClasses : ((s.flags as any)?.unpaid_classes || 0);
+      const studentPkgsForRate = packages.filter(p => p.student_id === s.id && p.kind !== 'unbilled' && p.kind !== 'settled');
+      const activePkgForRate = studentPkgsForRate.find(p => p.classes_remaining > 0) || studentPkgsForRate[studentPkgsForRate.length - 1] || null;
       const tiers = db.get<any>('tiers');
-      let rate = 100;
-      if (overdueClasses > 0 && overdueValue > 0) {
-        rate = Math.round(overdueValue / overdueClasses);
-      } else {
-        const studentPkgs = packages.filter(p => p.student_id === s.id);
-        const activePkg = studentPkgs.find(p => p.classes_remaining > 0) || studentPkgs[0] || null;
-        rate = activePkg ? getPackageRate(activePkg, invoices, tiers) : 125;
-      }
+      const rate = activePkgForRate ? getPackageRate(activePkgForRate, invoices, tiers) : 125;
+      const overdueValue = ownUnbilledPkgs.length > 0
+        ? Math.round(overdueClasses * rate)
+        : ((s.flags as any)?.unpaid_value || 0);
 
-      // Total Paid: paid invoices sum + fallback based on completed package classes
-      let totalPaid = invoices
-        .filter(inv => inv.student_id === s.id && inv.status === 'paid')
-        .reduce((sum, inv) => sum + Number(inv.amount), 0);
+      const isFrontDesk = currentUser.role === 'front_desk';
+      const currentDubaiYear = getDubaiDateString().slice(0, 4);
+
+      // Total Paid: paid invoices sum (front desk scoped to current calendar year; owner sees lifetime)
+      const matchingPaidInvoices = invoices.filter(inv => {
+        if (inv.student_id !== s.id || inv.status !== 'paid') return false;
+        if (!isFrontDesk) return true;
+        const dateVal = inv.paid_at || inv.created_at;
+        if (!dateVal) return false;
+        return getDubaiDateString(new Date(dateVal)).startsWith(currentDubaiYear);
+      });
+
+      let totalPaid = matchingPaidInvoices.reduce((sum, inv) => sum + Number(inv.amount), 0);
 
       const studentPkgs = packages.filter(p => p.student_id === s.id);
-      if (totalPaid === 0 && studentPkgs.length > 0) {
+      if (totalPaid === 0 && studentPkgs.length > 0 && !isFrontDesk) {
         studentPkgs.forEach(pkg => {
           const pkgRate = getPackageRate(pkg, invoices, tiers);
           const completed = (pkg.classes_total + (pkg.bonus_classes || 0)) - pkg.classes_remaining;
@@ -148,7 +155,7 @@ export const PaymentUnbilledRegister: React.FC<PaymentUnbilledRegisterProps> = (
       }
 
       // Last payment date
-      const paidInvoices = invoices.filter(inv => inv.student_id === s.id && inv.status === 'paid');
+      const paidInvoices = matchingPaidInvoices;
       let lastPayment = '—';
       if (paidInvoices.length > 0) {
         const sortedInvoices = [...paidInvoices].sort((a, b) => new Date(b.created_at || '').getTime() - new Date(a.created_at || '').getTime());
@@ -720,17 +727,17 @@ export const PaymentUnbilledRegister: React.FC<PaymentUnbilledRegisterProps> = (
       </div>
 
       {/* KPI Cards Row */}
-      <div className={`grid grid-cols-1 ${currentUser.role === 'front_desk' ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-4 py-2`}>
-        {/* LIFETIME COLLECTED */}
-        {currentUser.role !== 'front_desk' && (
-          <div className="bg-surface border border-line rounded-[14px] p-5 shadow-sm relative overflow-hidden">
-            <div className="text-[10px] font-bold text-muted-custom uppercase tracking-wider">Lifetime Collected</div>
-            <h2 className="text-2xl font-bold font-display text-ink mt-1">
-              {formatLargeAmount(totalLifetimePaid)}
-            </h2>
-            <p className="text-[10px] text-muted-custom mt-0.5">{filtered.length} students</p>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 py-2">
+        {/* COLLECTED (Owner: Lifetime, Front Desk: Current Calendar Year) */}
+        <div className="bg-surface border border-line rounded-[14px] p-5 shadow-sm relative overflow-hidden">
+          <div className="text-[10px] font-bold text-muted-custom uppercase tracking-wider">
+            {currentUser.role === 'front_desk' ? `Collected (${getDubaiDateString().slice(0, 4)})` : 'Lifetime Collected'}
           </div>
-        )}
+          <h2 className="text-2xl font-bold font-display text-ink mt-1">
+            {formatLargeAmount(totalLifetimePaid)}
+          </h2>
+          <p className="text-[10px] text-muted-custom mt-0.5">{filtered.length} students</p>
+        </div>
 
         {/* UNBILLED / OWED */}
         <div className="bg-surface border border-line rounded-[14px] p-5 shadow-sm relative overflow-hidden">

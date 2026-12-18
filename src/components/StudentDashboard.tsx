@@ -5,7 +5,8 @@ import { useSearchParams } from 'next/navigation';
 import { Chart, registerables } from 'chart.js';
 import { db } from '../lib/db';
 import type { User, Student, Package, Attendance, ProgressLog, Invoice, Coach, Centre } from '../lib/db';
-import { sendProgressReport, syncDatabaseToClient, saveStudentDB } from '../app/actions';
+import { sendProgressReport, syncDatabaseToClient, saveStudentDB, deleteStudentDB } from '../app/actions';
+import { getDubaiDateString } from '../lib/date';
 import { exportTableToCSV } from '../lib/export';
 
 Chart.register(...registerables);
@@ -38,6 +39,18 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
   const [editFideRating, setEditFideRating] = useState('');
   const [editChessCom, setEditChessCom] = useState('');
   const [editLichess, setEditLichess] = useState('');
+
+  // Edit Student Details Modal State (B12)
+  const [showEditDetailsModal, setShowEditDetailsModal] = useState(false);
+  const [detailName, setDetailName] = useState('');
+  const [detailCentreId, setDetailCentreId] = useState('');
+  const [detailCoachId, setDetailCoachId] = useState('');
+  const [detailParentName, setDetailParentName] = useState('');
+  const [detailPhone, setDetailPhone] = useState('');
+  const [detailLevel, setDetailLevel] = useState('');
+  const [detailCategory, setDetailCategory] = useState('');
+  const [detailStatus, setDetailStatus] = useState('active');
+  const [isSavingDetails, setIsSavingDetails] = useState(false);
 
   // Add Tournament Modal State
   const [showAddTournamentModal, setShowAddTournamentModal] = useState(false);
@@ -126,6 +139,93 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
       setEditLichess(activeStudent.lichess_username || '');
     }
   }, [activeStudent]);
+  const openEditDetails = () => {
+    if (!activeStudent) return;
+    const families = db.get<any>('families') || [];
+    const fam = families.find((f: any) => f.id === activeStudent.family_id);
+    setDetailName(activeStudent.name || '');
+    setDetailCentreId(activeStudent.centre_id || '');
+    setDetailCoachId(activeStudent.coach_id || '');
+    setDetailParentName(activeStudent.parent_name || fam?.primary_name || '');
+    setDetailPhone((activeStudent.flags as any)?.phone || fam?.phone || '');
+    setDetailLevel(activeStudent.level || 'Beginner 1');
+    setDetailCategory((activeStudent as any).category || 'Early Starts');
+    setDetailStatus(activeStudent.status || 'active');
+    setShowEditDetailsModal(true);
+  };
+
+  const handleSaveDetails = async () => {
+    if (!activeStudent || isSavingDetails) return;
+    if (!detailName.trim()) {
+      alert('Student name is required.');
+      return;
+    }
+    setIsSavingDetails(true);
+    try {
+      const updated = {
+        ...activeStudent,
+        name: detailName.trim(),
+        centre_id: detailCentreId || activeStudent.centre_id,
+        coach_id: detailCoachId || null,
+        parent_name: detailParentName.trim() || null,
+        level: detailLevel,
+        category: detailCategory,
+        status: detailStatus,
+        phone: detailPhone.trim() || undefined,
+        flags: {
+          ...(typeof activeStudent.flags === 'object' && activeStudent.flags ? activeStudent.flags : {}),
+          ...(detailPhone.trim() ? { phone: detailPhone.trim() } : {})
+        }
+      };
+      await saveStudentDB(updated);
+      const freshData = await syncDatabaseToClient();
+      db.syncFromNeon(freshData);
+      setStudents(db.getStudents());
+      setShowEditDetailsModal(false);
+      setStatusMessage(`✓ Updated details for ${updated.name}.`);
+      setTimeout(() => setStatusMessage(''), 4000);
+    } catch (err: any) {
+      alert('Failed to update student details: ' + (err.message || 'Unknown error'));
+    } finally {
+      setIsSavingDetails(false);
+    }
+  };
+
+  const handleToggleStudentActive = async () => {
+    if (!activeStudent) return;
+    const isCurrentlyInactive = activeStudent.status === 'inactive' || activeStudent.status === 'pending_inactive';
+    const nextStatus = isCurrentlyInactive ? 'active' : 'inactive';
+    const actionLabel = isCurrentlyInactive ? 'reactivate' : 'deactivate';
+    if (!window.confirm(`Are you sure you want to ${actionLabel} ${activeStudent.name}?`)) return;
+    try {
+      await saveStudentDB({ ...activeStudent, status: nextStatus });
+      const freshData = await syncDatabaseToClient();
+      db.syncFromNeon(freshData);
+      setStudents(db.getStudents());
+      setStatusMessage(`✓ ${activeStudent.name} marked ${nextStatus === 'active' ? 'active' : 'inactive'}.`);
+      setTimeout(() => setStatusMessage(''), 4000);
+    } catch (err: any) {
+      alert(`Failed to ${actionLabel}: ` + (err.message || 'Unknown error'));
+    }
+  };
+
+  const handleDeleteStudent = async () => {
+    if (!activeStudent || currentUser.role !== 'owner') return;
+    if (!window.confirm(`PERMANENTLY DELETE ${activeStudent.name}? This removes the student, their packages, attendance, and enrolments.`)) return;
+    try {
+      await deleteStudentDB(activeStudent.id);
+      const freshData = await syncDatabaseToClient();
+      db.syncFromNeon(freshData);
+      const remaining = db.getStudents();
+      setStudents(remaining);
+      setSelectedStudentId(remaining[0]?.id || '');
+      setStatusMessage(`✓ Deleted ${activeStudent.name}.`);
+      setTimeout(() => setStatusMessage(''), 4000);
+    } catch (err: any) {
+      alert('Delete failed: ' + (err.message || 'Unknown error'));
+    }
+  };
+
   const handleSaveAccounts = async () => {
     if (!activeStudent) return;
     try {
@@ -189,7 +289,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
   };
 
   const getCentreName = (centreId: string) => {
-    return centreId === 'c-2' || centreId === 'JLT' ? 'JLT' : 'Bay Avenue';
+    const found = centres.find(c => c.id === centreId);
+    if (found) return found.name;
+    if (centreId === 'c-2' || centreId === 'JLT' || centreId === '35156c9d-12c9-4ef8-b4f2-a5fbf02eae70') return 'JLT';
+    if (centreId === 'f25d08ba-fec2-4577-bed6-b05b28d349fb' || centreId === 'Town Square') return 'Town Square';
+    return 'Bay Avenue';
   };
 
   const exportStudentDashboardExcel = () => {
@@ -295,15 +399,22 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
     const today = new Date();
     const studentAtts = attendance.filter(a => a.student_id === activeStudent.id && ['present', 'absent', 'makeup'].includes(a.status));
 
-    // 1. Attendance trend per month
-    const months = ['Feb-25', 'Mar-25', 'Apr-25', 'May-25', 'Jun-25', 'Jul-25', 'Aug-25', 'Sep-25', 'Oct-25', 'Nov-25', 'Dec-25', 'Jan-26', 'Feb-26', 'Mar-26', 'Apr-26', 'May-26', 'Jun-26', 'Jul-26', 'Aug-26'];
+    // 1. Attendance trend per month (last 12 months ending in current Dubai month, B02)
+    const dubaiNowYmd = getDubaiDateString();
+    const [curYear, curMonth] = dubaiNowYmd.split('-').map(Number);
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const getMonthLabel = (dateStr: string) => {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return '';
+    const months: string[] = [];
+    for (let offset = 11; offset >= 0; offset--) {
+      const d = new Date(Date.UTC(curYear, curMonth - 1 - offset, 1));
       const m = monthNames[d.getUTCMonth()];
-      const y = d.getUTCFullYear().toString().slice(-2);
-      return `${m}-${y}`;
+      const y = String(d.getUTCFullYear()).slice(-2);
+      months.push(`${m}-${y}`);
+    }
+    const getMonthLabel = (dateStr: string) => {
+      const ymd = getDubaiDateString(dateStr);
+      const [yy, mm] = ymd.split('-').map(Number);
+      if (!yy || !mm) return '';
+      return `${monthNames[mm - 1]}-${String(yy).slice(-2)}`;
     };
 
     const trendData = months.map(m => {
@@ -568,10 +679,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
           <select 
             value={selectedStudentId} 
             onChange={e => setSelectedStudentId(e.target.value)}
-            className="bg-white border border-[#54D6DD] border-2 rounded-lg px-3 py-1 text-xs text-ink outline-none w-64"
+            className="bg-white border border-[#54D6DD] border-2 rounded-lg px-3 py-1 text-xs text-ink outline-none w-72"
           >
-            {students.filter(s => activeCentre === 'All' || s.centre_id === activeCentre).map(s => (
-              <option key={s.id} value={s.id}>{s.name}</option>
+            {[...students].sort((a, b) => a.name.localeCompare(b.name)).map(s => (
+              <option key={s.id} value={s.id}>
+                {s.flags?.custom_student_id ? `[${s.flags.custom_student_id}] ` : ''}{s.name} — {getCentreName(s.centre_id)}
+              </option>
             ))}
           </select>
         </div>
@@ -691,6 +804,30 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
                   className="bg-white border border-line hover:bg-canvas text-ink font-bold text-xs px-4 py-2 rounded-lg transition-all cursor-pointer"
                 >
                   Edit Accounts
+                </button>
+              )}
+              {(currentUser.role === 'owner' || currentUser.role === 'front_desk') && (
+                <>
+                  <button
+                    onClick={openEditDetails}
+                    className="bg-white border border-line hover:bg-canvas text-ink font-bold text-xs px-4 py-2 rounded-lg transition-all cursor-pointer"
+                  >
+                    Edit Details
+                  </button>
+                  <button
+                    onClick={handleToggleStudentActive}
+                    className="bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-900 font-bold text-xs px-4 py-2 rounded-lg transition-all cursor-pointer"
+                  >
+                    {activeStudent.status === 'inactive' || activeStudent.status === 'pending_inactive' ? 'Reactivate' : 'Deactivate'}
+                  </button>
+                </>
+              )}
+              {currentUser.role === 'owner' && (
+                <button
+                  onClick={handleDeleteStudent}
+                  className="bg-red-50 border border-red-200 hover:bg-red-100 text-red-700 font-bold text-xs px-4 py-2 rounded-lg transition-all cursor-pointer"
+                >
+                  Delete
                 </button>
               )}
             </div>
@@ -967,8 +1104,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
                   </div>
                 )}
 
-                {/* 2. Low package check */}
-                {studentMetrics.classesLeft <= 3 && (
+                {/* 2. Low package check (only when student actually has packages, B26) */}
+                {studentPackages.length > 0 && studentMetrics.classesLeft <= 3 && (
                   <div className="flex gap-3 bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-[#8a6414] leading-relaxed">
                     <span className="w-5 h-5 rounded-full bg-amber-200 text-amber-700 flex items-center justify-center font-bold text-[10px]">●</span>
                     <div>
@@ -1288,6 +1425,125 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
                     className="bg-[#173F35] hover:bg-[#122f28] text-white font-bold text-xs px-4 py-2 rounded-lg transition-all cursor-pointer shadow-sm"
                   >
                     Save Changes
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Edit Student Details Modal (B12) */}
+          {showEditDetailsModal && (
+            <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+              <div className="bg-surface border border-line rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+                <div className="flex justify-between items-center border-b border-line pb-3">
+                  <h3 className="text-lg font-bold font-display text-ink">Edit Student Details</h3>
+                  <button onClick={() => setShowEditDetailsModal(false)} className="text-muted-custom hover:text-ink font-bold text-lg">✕</button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="text-[10px] font-bold text-muted-custom uppercase tracking-wider block mb-1">Student Name *</label>
+                    <input
+                      type="text"
+                      value={detailName}
+                      onChange={e => setDetailName(e.target.value)}
+                      className="w-full bg-white border border-line rounded-lg p-2.5 text-xs text-ink outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted-custom uppercase tracking-wider block mb-1">Centre *</label>
+                    <select
+                      value={detailCentreId}
+                      onChange={e => setDetailCentreId(e.target.value)}
+                      className="w-full bg-white border border-line rounded-lg p-2.5 text-xs text-ink outline-none"
+                    >
+                      {centres.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted-custom uppercase tracking-wider block mb-1">Assigned Coach</label>
+                    <select
+                      value={detailCoachId}
+                      onChange={e => setDetailCoachId(e.target.value)}
+                      className="w-full bg-white border border-line rounded-lg p-2.5 text-xs text-ink outline-none"
+                    >
+                      <option value="">Unassigned</option>
+                      {coaches
+                        .filter(c => !['ignore', 'test coach'].includes((c.name || '').trim().toLowerCase()))
+                        .map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted-custom uppercase tracking-wider block mb-1">Parent Name</label>
+                    <input
+                      type="text"
+                      value={detailParentName}
+                      onChange={e => setDetailParentName(e.target.value)}
+                      className="w-full bg-white border border-line rounded-lg p-2.5 text-xs text-ink outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted-custom uppercase tracking-wider block mb-1">Phone (WhatsApp)</label>
+                    <input
+                      type="text"
+                      value={detailPhone}
+                      onChange={e => setDetailPhone(e.target.value)}
+                      className="w-full bg-white border border-line rounded-lg p-2.5 text-xs text-ink outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted-custom uppercase tracking-wider block mb-1">Level</label>
+                    <select
+                      value={detailLevel}
+                      onChange={e => setDetailLevel(e.target.value)}
+                      className="w-full bg-white border border-line rounded-lg p-2.5 text-xs text-ink outline-none"
+                    >
+                      <option value="Beginner 1">Beginner 1</option>
+                      <option value="Beginner 2">Beginner 2</option>
+                      <option value="Intermediate 1">Intermediate 1</option>
+                      <option value="Intermediate 2">Intermediate 2</option>
+                      <option value="Advanced">Advanced</option>
+                      <option value="FIDE">FIDE</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted-custom uppercase tracking-wider block mb-1">Category</label>
+                    <select
+                      value={detailCategory}
+                      onChange={e => setDetailCategory(e.target.value)}
+                      className="w-full bg-white border border-line rounded-lg p-2.5 text-xs text-ink outline-none"
+                    >
+                      <option value="Early Starts">Early Starts</option>
+                      <option value="Intermediate">Intermediate</option>
+                      <option value="Advanced">Advanced</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted-custom uppercase tracking-wider block mb-1">Status</label>
+                    <select
+                      value={detailStatus}
+                      onChange={e => setDetailStatus(e.target.value)}
+                      className="w-full bg-white border border-line rounded-lg p-2.5 text-xs text-ink outline-none"
+                    >
+                      <option value="active">Active</option>
+                      <option value="inactive">Inactive</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex gap-2.5 pt-3 border-t border-line justify-end">
+                  <button
+                    onClick={() => setShowEditDetailsModal(false)}
+                    className="bg-white border border-line hover:bg-canvas text-ink font-bold text-xs px-4 py-2 rounded-lg transition-all cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleSaveDetails}
+                    disabled={isSavingDetails}
+                    className="bg-[#173F35] hover:bg-[#122f28] text-white font-bold text-xs px-4 py-2 rounded-lg transition-all cursor-pointer shadow-sm disabled:opacity-50"
+                  >
+                    {isSavingDetails ? 'Saving...' : 'Save Details'}
                   </button>
                 </div>
               </div>

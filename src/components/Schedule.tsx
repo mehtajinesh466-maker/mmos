@@ -107,14 +107,21 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
     setClassSessions(db.getClassSessions ? db.getClassSessions() : []);
     setLoading(false);
 
-    if (coas.length > 0 && !selectedCoachId) {
-      const stored = typeof window !== 'undefined' ? localStorage.getItem('mmos_selected_coach_id') : null;
-      if (stored && coas.some(c => c.id === stored)) {
-        setSelectedCoachId(stored);
-      } else {
+    if (coas.length > 0) {
+      if (currentUser.role === 'coach') {
         const self = coas.find(c => c.user_id === currentUser.id);
-        const james = coas.find(c => c.name.toUpperCase().includes('JAMES'));
-        setSelectedCoachId(self ? self.id : (james ? james.id : coas[0].id));
+        if (self && selectedCoachId !== self.id) {
+          setSelectedCoachId(self.id);
+        }
+      } else if (!selectedCoachId) {
+        const stored = typeof window !== 'undefined' ? localStorage.getItem('mmos_selected_coach_id') : null;
+        if (stored && coas.some(c => c.id === stored)) {
+          setSelectedCoachId(stored);
+        } else {
+          const self = coas.find(c => c.user_id === currentUser.id);
+          const james = coas.find(c => c.name.toUpperCase().includes('JAMES'));
+          setSelectedCoachId(self ? self.id : (james ? james.id : coas[0].id));
+        }
       }
     }
   };
@@ -374,14 +381,17 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
     return `Week of Mon ${mon.dayNum} – Sun ${sun.dayNum} ${sun.monthName} ${sun.year}`;
   }, [weekDates]);
 
-  // Filter slots by selected coach and centre
+  // Filter slots by selected coach and centre (exclude empty "Mixed" placeholder slots, B52)
   const filteredSlots = useMemo(() => {
+    const enrolledBySlot = new Set(enrollments.map(e => e.slot_id));
     return slots.filter(s => {
       if (selectedCoachId !== 'All' && activeCoachId && s.coach_id !== activeCoachId) return false;
       if (selectedCentre !== 'All' && s.centre_id !== selectedCentre) return false;
+      const isMixed = (s.level || '').trim().toLowerCase() === 'mixed';
+      if (isMixed && !enrolledBySlot.has(s.id)) return false;
       return true;
     });
-  }, [slots, activeCoachId, selectedCoachId, selectedCentre]);
+  }, [slots, enrollments, activeCoachId, selectedCoachId, selectedCentre]);
 
   // Level styling mapping matching screenshot design
   const getLevelStyle = (levelName: string) => {
@@ -891,7 +901,7 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
               className="bg-white border border-line rounded-lg px-3 py-1 text-xs text-ink outline-none w-64 cursor-pointer"
             >
               <option value="All">ALL COACHES</option>
-              {coaches.map(c => (
+              {coaches.filter(c => !['ignore', 'test coach'].includes(c.name.trim().toLowerCase())).map(c => (
                 <option key={c.id} value={c.id}>{c.name.toUpperCase()}</option>
               ))}
             </select>
@@ -1242,6 +1252,7 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
+                        setRosterSearch('');
                         setRosterModalSlot(slot);
                       }}
                       className="bg-white border border-line hover:bg-canvas text-ink text-[10px] font-bold px-2.5 py-1 rounded-md transition-colors"
@@ -1249,7 +1260,7 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
                       ⚙ Manage Roster
                     </button>
                     <span className="text-[10px] font-bold text-muted-custom font-mono">
-                      {Object.keys(markings).filter(k => k.startsWith(slot.id) && markings[k] !== null).length} / {roster.length} marked
+                      {roster.filter(s => { const v = markings[`${slot.id}-${s.id}`]; return v !== null && v !== undefined; }).length} / {roster.length} marked
                     </span>
                     <span className="text-muted-custom text-xs">{isExpanded ? '▼' : '▶'}</span>
                   </div>
@@ -1265,6 +1276,7 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
+                          setRosterSearch('');
                           setRosterModalSlot(slot);
                         }}
                         className="bg-forest hover:bg-forest-light text-white text-[11px] font-bold px-3 py-1.5 rounded-lg shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -2272,7 +2284,7 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
                     }}
                     className="bg-white border border-line rounded-lg px-3 py-2 text-ink outline-none"
                   >
-                    {coaches.map(c => (
+                    {coaches.filter(c => !['ignore', 'test coach'].includes(c.name.trim().toLowerCase())).map(c => (
                       <option key={c.id} value={c.id}>{c.name.toUpperCase()}</option>
                     ))}
                   </select>

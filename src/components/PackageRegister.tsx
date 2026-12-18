@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../lib/db';
 import type { User, Student, Package, Coach, Centre, Tier } from '../lib/db';
 import { updatePackageDB, deletePackageDB, syncDatabaseToClient } from '../app/actions';
+import { normalizePaymentMethod } from '../lib/pricing';
 import { exportTableToCSV, exportToPDF } from '../lib/export';
 import { ZohoPackageAutoFilter, ZohoPackageFilterState } from './ZohoPackageAutoFilter';
 import { OldVsNewChart } from './OldVsNewChart';
@@ -184,7 +185,7 @@ export const PackageRegister: React.FC<PackageRegisterProps> = ({ currentUser, a
           }
         }
 
-        const paymentMethod = pkgInvoice?.method || '-';
+        const paymentMethod = normalizePaymentMethod(pkgInvoice?.method);
         const ratePerClass = (pkg.classes_total > 0 && amount > 0) ? Math.round(amount / pkg.classes_total) : 0;
 
         // Map attendances to this package (skip tournaments)
@@ -235,7 +236,7 @@ export const PackageRegister: React.FC<PackageRegisterProps> = ({ currentUser, a
           paymentMethod,
           ratePerClass,
           invoiceStatus: pkgInvoice?.status || (pkg.kind === 'unbilled' ? 'unpaid' : 'paid'),
-          paidOn: pkg.kind === 'unbilled' ? '-' : paidOn,
+          paidOn: (pkg.kind === 'unbilled' || pkg.kind === 'settled') ? '—' : paidOn,
           firstClass,
           ended,
           classesPaid,
