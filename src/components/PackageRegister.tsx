@@ -126,6 +126,7 @@ export const PackageRegister: React.FC<PackageRegisterProps> = ({ currentUser, a
   const enriched = useMemo(() => {
     const list: any[] = [];
 
+    const seenSharedKeys = new Set<string>();
     students.forEach(s => {
       const centre = centres.find(c => c.id === s.centre_id);
       const coach = coaches.find(c => c.id === s.coach_id);
@@ -172,9 +173,17 @@ export const PackageRegister: React.FC<PackageRegisterProps> = ({ currentUser, a
         const paidOnDate = isPaid ? (pkg.start_date || pkgInvoice?.created_at || null) : null;
         const paidOn = paidOnDate ? new Date(paidOnDate).toISOString().split('T')[0] : '-';
 
-        // Calculate package amount paid
+        const sharedKey = (pkg.is_family_shared && s.family_id && pkg.kind !== 'unbilled')
+          ? `${s.family_id}|${pkg.classes_total}|${pkg.start_date ? new Date(pkg.start_date).toISOString().split('T')[0] : ''}`
+          : null;
+        const isSecondaryShared = sharedKey ? seenSharedKeys.has(sharedKey) : false;
+        if (sharedKey) seenSharedKeys.add(sharedKey);
+
+        // Calculate package amount paid (avoid double-counting family-shared packages across siblings, B21)
         let amount = 0;
-        if (pkgInvoice && pkgInvoice.amount !== undefined && pkgInvoice.amount !== null) {
+        if (isSecondaryShared) {
+          amount = 0;
+        } else if (pkgInvoice && pkgInvoice.amount !== undefined && pkgInvoice.amount !== null) {
           amount = Number(pkgInvoice.amount);
         } else if (pkg.kind !== 'unbilled') {
           const tier = tiers.find(t => t.id === pkg.tier_id);
@@ -242,7 +251,7 @@ export const PackageRegister: React.FC<PackageRegisterProps> = ({ currentUser, a
           classesPaid,
           used,
           balance,
-          status: pkg.kind === 'unbilled' ? 'UNBILLED' : (pkg.classes_remaining === 0 ? 'COMPLETED' : 'CURRENT'),
+          status: pkg.kind === 'unbilled' ? 'UNBILLED' : (pkgInvoice?.status === 'unpaid' ? 'UNPAID' : (pkg.classes_remaining === 0 ? 'COMPLETED' : 'CURRENT')),
           is_family_shared: pkg.is_family_shared || false,
           dateForSort: pkg.start_date ? new Date(pkg.start_date).getTime() : 0
         });
@@ -387,6 +396,7 @@ export const PackageRegister: React.FC<PackageRegisterProps> = ({ currentUser, a
   const uniqueCategories = useMemo(() => {
     const allCats = new Set<string>();
     ['Early starts', 'Juniors', 'Seniors', 'Adult', 'Pro-Track'].forEach(c => allCats.add(c));
+    const seenSharedKeys = new Set<string>();
     students.forEach(s => {
       if (s.category) allCats.add(s.category);
     });

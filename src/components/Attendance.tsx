@@ -142,6 +142,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
 
   // Warn before leaving page with unsaved attendance changes (B09)
   useEffect(() => {
+    (window as any).__mmosHasUnsavedAttendance = hasUnsavedChanges;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (hasUnsavedChanges) {
         e.preventDefault();
@@ -149,7 +150,10 @@ export const Attendance: React.FC<AttendanceProps> = ({
       }
     };
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      (window as any).__mmosHasUnsavedAttendance = false;
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
   }, [hasUnsavedChanges]);
 
   // Pre-fill class topic from existing attendance record when selected date or expanded slot changes
@@ -654,7 +658,7 @@ export const Attendance: React.FC<AttendanceProps> = ({
                 onChange={e => { setSelectedCoachId(e.target.value); localStorage.setItem('mmos_selected_coach_id', e.target.value); }}
                 className="bg-white border border-line rounded-lg px-3 py-1 text-xs text-ink outline-none w-48 cursor-pointer"
               >
-                {coaches.map(c => (
+                {coaches.filter(c => !['ignore', 'test coach'].includes(c.name.trim().toLowerCase())).map(c => (
                   <option key={c.id} value={c.id}>{c.name.toUpperCase()}</option>
                 ))}
               </select>

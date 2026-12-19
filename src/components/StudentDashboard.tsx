@@ -387,6 +387,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
       avgRate,
       owedVal,
       engagement,
+      packagesCount: studentPkgs.length,
     };
   }, [activeStudent, packages, attendance, invoices]);
 
@@ -1105,7 +1106,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ currentUser,
                 )}
 
                 {/* 2. Low package check (only when student actually has packages, B26) */}
-                {studentPackages.length > 0 && studentMetrics.classesLeft <= 3 && (
+                {studentMetrics.packagesCount > 0 && studentMetrics.classesLeft <= 3 && (
                   <div className="flex gap-3 bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-[#8a6414] leading-relaxed">
                     <span className="w-5 h-5 rounded-full bg-amber-200 text-amber-700 flex items-center justify-center font-bold text-[10px]">●</span>
                     <div>

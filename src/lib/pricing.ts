@@ -41,9 +41,10 @@ export function normalizePaymentMethod(raw?: string | null): string {
   if (!v || v === '—' || v === '-') return '—';
   if (v.includes('cash')) return 'Cash';
   if (v.includes('bank') || v.includes('transfer')) return 'Bank Transfer';
-  if (v.includes('online') || v.includes('stripe') || v.includes('card') || v.includes('link')) return 'Online';
+  if (v.includes('noon') || v.includes('online') || v.includes('stripe') || v.includes('card') || v.includes('link')) return 'Online';
   if (v.includes('pos') || v.includes('mashreq') || v.includes('center')) return 'Center (POS)';
   if (v.includes('tabby')) return 'Tabby';
+  if (v.includes('check')) return 'To Check';
   if (v.includes('other')) return 'Others';
   return String(raw).trim();
 }

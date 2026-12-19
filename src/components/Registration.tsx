@@ -223,13 +223,21 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
       )
     : visibleCoaches;
 
-  const availableSlots = localSlots.filter(s => {
-    if (s.centre_id !== formData.centre_id) return false;
-    if (formData.coach_id && s.coach_id !== formData.coach_id) return false;
-    const lvl = (s.level || '').trim().toLowerCase();
-    if (!lvl || lvl === 'beginner' || lvl.includes('bootcamp')) return false;
-    return true;
-  });
+  const filterCleanSlots = (coachIdFilter?: string) => {
+    const seen = new Set<string>();
+    return localSlots.filter(s => {
+      if (s.centre_id !== formData.centre_id) return false;
+      if (coachIdFilter && s.coach_id !== coachIdFilter) return false;
+      const lvl = (s.level || '').trim().toLowerCase();
+      if (!lvl || lvl === 'beginner' || lvl === 'mixed' || lvl.includes('bootcamp')) return false;
+      const key = `${s.centre_id}|${s.coach_id}|${s.day}|${s.time}|${lvl}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+
+  const availableSlots = filterCleanSlots(formData.coach_id || undefined);
 
   const openAddSlot = () => {
     setEditingSlot(null);
@@ -518,7 +526,7 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
           emergency_contact: '',
           package_size: '12',
           bonus_classes: '0',
-          rate_per_class: '100',
+          rate_per_class: String(getOfficialRateForPackageSize(12)),
           payment_method: 'cash',
           payment_status: 'paid',
           payment_remarks: '',
@@ -578,7 +586,12 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
     };
 
     try {
-      const savedStudent = await registerStudent(payload);
+      const savedStudent: any = await registerStudent(payload);
+      if (savedStudent?.__error) {
+        setSaveStatus('❌ ' + savedStudent.__error);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
       
       const freshData = await syncDatabaseToClient();
       db.syncFromNeon(freshData);
@@ -622,8 +635,8 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
         emergency_contact: '',
         package_size: '12',
         bonus_classes: '0',
-        rate_per_class: '125',
-        payment_method: '',
+        rate_per_class: String(getOfficialRateForPackageSize(12)),
+        payment_method: 'cash',
         payment_status: 'paid',
         payment_remarks: '',
         category: ''
@@ -1005,10 +1018,7 @@ export const Registration: React.FC<RegistrationProps> = ({ currentUser, activeC
 
           <div className="space-y-4">
             {groupChildren.map((child, idx) => {
-              const childAvailableSlots = localSlots.filter(s =>
-                s.centre_id === formData.centre_id &&
-                (!child.coach_id || s.coach_id === child.coach_id)
-              );
+              const childAvailableSlots = filterCleanSlots(child.coach_id || undefined);
               const updateChild = (patch: Partial<GroupChild>) => {
                 setGroupChildren(prev => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
               };

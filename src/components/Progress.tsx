@@ -38,34 +38,33 @@ export const Progress: React.FC<ProgressProps> = ({ currentUser, activeCentre })
 
   const coachId = getCoachId();
 
-  // Filter and sort slots based on role, centre, and day/time
+  // Filter and sort slots based on role, centre, and selected date weekday (N12)
   const getFilteredSlots = () => {
     const dayOrder: Record<string, number> = {
       Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6,
       Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6
     };
-    const todayDow = new Date().getDay();
+    const selDow = selectedDate ? new Date(`${selectedDate}T12:00:00Z`).getUTCDay() : new Date().getDay();
     return slots
       .filter(s => {
         if (activeCentre !== 'All' && s.centre_id !== activeCentre) return false;
         if (currentUser.role === 'coach' && s.coach_id !== coachId) return false;
+        const slotDow = dayOrder[s.day];
+        if (slotDow !== undefined && slotDow !== selDow) return false;
         return true;
       })
-      .sort((a, b) => {
-        const da = ((dayOrder[a.day] ?? 7) - todayDow + 7) % 7;
-        const dbDay = ((dayOrder[b.day] ?? 7) - todayDow + 7) % 7;
-        if (da !== dbDay) return da - dbDay;
-        return (a.time || '').localeCompare(b.time || '');
-      });
+      .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
   };
 
   const filteredSlots = getFilteredSlots();
 
   useEffect(() => {
-    if (filteredSlots.length > 0) {
+    if (filteredSlots.length > 0 && !filteredSlots.some(s => s.id === selectedSlotId)) {
       setSelectedSlotId(filteredSlots[0].id);
+    } else if (filteredSlots.length === 0 && selectedSlotId) {
+      setSelectedSlotId('');
     }
-  }, []);
+  }, [selectedDate, activeCentre]);
 
   // Update roster based on selected slot and selected date
   useEffect(() => {

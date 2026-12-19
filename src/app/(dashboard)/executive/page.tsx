@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Chart, registerables } from 'chart.js';
 import { getReconciliationData, getMonthlyPerformanceData } from '../../actions';
 import { db } from '../../../lib/db';
+import { getDubaiDateString, getDubaiDaysDiff } from '../../../lib/date';
 import { OldVsNewChart } from '../../../components/OldVsNewChart';
 import { ActiveStudentsChart } from '../../../components/ActiveStudentsChart';
 import { MostPopularDayChart } from '../../../components/MostPopularDayChart';
@@ -642,20 +643,30 @@ export default function ExecutivePage() {
   // Variables computed from database
   const totalStudentsCount = filteredStudents.length;
   
-  const maxAttDateStr = useMemo(() => {
-    if (attendance.length === 0) return "2026-07-27";
-    return attendance.reduce((max, att) => {
-      if (!att.date) return max;
-      const dStr = new Date(att.date).toISOString().split('T')[0];
-      return dStr > max ? dStr : max;
-    }, "2026-07-12");
+  const latestAttByStudent = useMemo(() => {
+    const map = new Map<string, string>();
+    attendance.forEach(a => {
+      if (!a.date || !['present', 'makeup', 'absent'].includes(a.status)) return;
+      const dStr = getDubaiDateString(new Date(a.date));
+      const cur = map.get(a.student_id);
+      if (!cur || dStr > cur) map.set(a.student_id, dStr);
+    });
+    return map;
   }, [attendance]);
-  const anchorDate = new Date(maxAttDateStr);
+
+  const getStudentDaysSince = (s: any): number => {
+    const fromAtt = latestAttByStudent.get(s.id) || null;
+    const fromField = s.last_attended ? getDubaiDateString(new Date(s.last_attended)) : null;
+    const best = fromAtt && fromField ? (fromAtt > fromField ? fromAtt : fromField) : (fromAtt || fromField);
+    return best ? getDubaiDaysDiff(best) : 999;
+  };
+
+  const dubaiTodayStr = getDubaiDateString();
+  const anchorDate = new Date(dubaiTodayStr + 'T23:59:59Z');
   const thirtyDaysAgo = new Date(anchorDate.getTime() - 30 * 24 * 60 * 60 * 1000);
 
   const activeStudentsCount = filteredStudents.filter(s => {
-    if (!s.last_attended) return false;
-    const diff = Math.floor((anchorDate.getTime() - new Date(s.last_attended).getTime()) / 86400000);
+    const diff = getStudentDaysSince(s);
     return diff >= 0 && diff <= 30 && s.status === 'active';
   }).length;
   
@@ -682,15 +693,16 @@ export default function ExecutivePage() {
   const totalRunrate = useMemo(() => {
     const studentIdsSet = new Set(filteredStudents.map(s => s.id));
     const classes30D = attendance.filter(a => {
-      if (a.status !== 'present' && a.status !== 'makeup') return false;
-      const aDate = new Date(a.date);
-      return aDate >= thirtyDaysAgo && aDate <= anchorDate && studentIdsSet.has(a.student_id);
+      if (!['present', 'makeup', 'absent'].includes(a.status)) return false;
+      const diff = getDubaiDaysDiff(a.date);
+      return diff >= 0 && diff <= 30 && studentIdsSet.has(a.student_id);
     });
-    return classes30D.reduce((sum, c) => {
+    return Math.round(classes30D.reduce((sum, c) => {
       const rate = studentRateMap.get(c.student_id) || 125;
-      return sum + rate;
-    }, 0);
-  }, [filteredStudents, attendance, studentRateMap, thirtyDaysAgo, anchorDate]);
+      const dur = Number(c.duration_hours || 1);
+      return sum + rate * dur;
+    }, 0));
+  }, [filteredStudents, attendance, studentRateMap]);
 
   const runRateK = (totalRunrate / 1000).toFixed(0);
   const activePackages = packages.filter(p => filteredStudents.some(s => s.id === p.student_id) && p.classes_remaining > 0);
@@ -758,7 +770,7 @@ export default function ExecutivePage() {
       const today = anchorDate;
       const counts = { Engaged: 0, Slipping: 0, Cold: 0, Dormant: 0, 'Never attended': 0 };
       filteredStudents.forEach(s => {
-        const daysSince = s.last_attended ? Math.floor((today.getTime() - new Date(s.last_attended).getTime()) / 86400000) : 999;
+        const daysSince = getStudentDaysSince(s);
         if (daysSince === 999) counts['Never attended']++;
         else if (daysSince <= 14) counts.Engaged++;
         else if (daysSince <= 30) counts.Slipping++;
@@ -881,7 +893,7 @@ export default function ExecutivePage() {
         let groupName = 'Other';
         if (diceBy === 'By Engagement') {
           const today = anchorDate;
-          const daysSince = s.last_attended ? Math.floor((today.getTime() - new Date(s.last_attended).getTime()) / 86400000) : 999;
+          const daysSince = getStudentDaysSince(s);
           if (daysSince === 999) groupName = 'Never attended';
           else if (daysSince <= 14) groupName = 'Engaged';
           else if (daysSince <= 30) groupName = 'Slipping';
@@ -935,7 +947,7 @@ export default function ExecutivePage() {
   const noPackageClasses = filteredStudents.filter(s => s.status === 'active' && !packages.some(p => p.student_id === s.id && p.classes_remaining > 0)).reduce((sum, s) => sum + ((s.flags as any)?.unpaid_classes || 0), 0);
 
   const noCoachCount = filteredStudents.filter(s => !s.coach_id).length;
-  const neverAttendedCount = filteredStudents.filter(s => !s.last_attended).length;
+  const neverAttendedCount = filteredStudents.filter(s => getStudentDaysSince(s) === 999).length;
 
   const bayCentreId = centres.find(c => c.name === 'Bay Avenue')?.id || 'c-1';
   const jltCentreId = centres.find(c => c.name === 'JLT')?.id || 'c-2';
@@ -1068,24 +1080,26 @@ export default function ExecutivePage() {
             </button>
           </div>
 
-          {/* Amber warning banner */}
-          <div className="flex items-center justify-between gap-4 p-4 rounded-[14px] bg-amber-50 border border-amber-200 border-l-4 border-l-warm-custom">
-            <div className="flex gap-3">
-              <span className="text-xl">⚏</span>
-              <div>
-                <div className="font-bold text-warm-custom">Your legacy data contradicts itself — do not quote AED {(summaryValue / 1000).toFixed(0)}K</div>
-                <div className="text-xs text-ink/80 mt-0.5">
-                  The old summary sheet claims AED {summaryValue.toLocaleString()} unbilled, but {contradictedStudents.length} students it marks as owing money are shown in credit by their own package ledger. The ledger figure above (AED {totalUnbilled.toLocaleString()}) is the defensible one.
+          {/* Amber warning banner (only show when contradictions actually exist) */}
+          {contradictedStudents.length > 0 && (
+            <div className="flex items-center justify-between gap-4 p-4 rounded-[14px] bg-amber-50 border border-amber-200 border-l-4 border-l-warm-custom">
+              <div className="flex gap-3">
+                <span className="text-xl">⚏</span>
+                <div>
+                  <div className="font-bold text-warm-custom">Legacy reconciliation discrepancy — AED {(summaryValue / 1000).toFixed(0)}K</div>
+                  <div className="text-xs text-ink/80 mt-0.5">
+                    The legacy summary sheet claims AED {summaryValue.toLocaleString()} unbilled, while {contradictedStudents.length} students show in credit in their package ledger. The ledger figure above (AED {totalUnbilled.toLocaleString()}) is the live total.
+                  </div>
                 </div>
               </div>
+              <button 
+                onClick={() => setViewMode('reconciliation')}
+                className="text-warm-custom hover:underline text-xs font-semibold whitespace-nowrap"
+              >
+                See the reconciliation ➔
+              </button>
             </div>
-            <button 
-              onClick={() => setViewMode('reconciliation')}
-              className="text-warm-custom hover:underline text-xs font-semibold whitespace-nowrap"
-            >
-              See the reconciliation ➔
-            </button>
-          </div>
+          )}
         </>
       )}
 

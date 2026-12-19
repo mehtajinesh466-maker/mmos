@@ -1,38 +1,29 @@
-import { redirect } from 'next/navigation';
-import { getServerSession } from 'next-auth/next';
-import { cookies } from 'next/headers';
-import { authOptions } from '../../../lib/auth';
-import prisma from '../../../lib/prisma';
+"use client";
 
-export default async function DashboardRedirectPage() {
-  let role: string | undefined;
+import { useSession } from "next-auth/react";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 
-  const cookieStore = await cookies();
-  const cookieUserId = cookieStore.get('mmos_active_user_id')?.value;
-  if (cookieUserId) {
-    const user = await prisma.user.findUnique({
-      where: { id: cookieUserId },
-      select: { role: true }
-    });
-    role = user?.role;
-  }
+export default function DashboardRedirectPage() {
+  const { data: session, status } = useSession();
+  const router = useRouter();
 
-  if (!role) {
-    const session = await getServerSession(authOptions);
-    role = (session?.user as { role?: string } | undefined)?.role;
-  }
+  useEffect(() => {
+    if (status === "loading") return;
+    if (status === "unauthenticated" || !session?.user) {
+      router.replace("/login");
+      return;
+    }
 
-  if (!role) {
-    redirect('/login');
-  }
+    const role = (session.user as { role?: string }).role;
+    if (role === "front_desk") {
+      router.replace("/action-centre");
+    } else if (role === "coach") {
+      router.replace("/");
+    } else {
+      router.replace("/analytics");
+    }
+  }, [status, session, router]);
 
-  if (role === 'front_desk') {
-    redirect('/action-centre');
-  }
-
-  if (role === 'coach') {
-    redirect('/');
-  }
-
-  redirect('/analytics');
+  return null;
 }

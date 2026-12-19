@@ -220,7 +220,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {section.items.map(item => {
               const isActive = pathname === item.path || (item.path !== '/' && pathname.startsWith(item.path));
               return (
-                <Link key={item.id} href={item.path} className="block">
+                <Link
+                  key={item.id}
+                  href={item.path}
+                  className="block"
+                  onClick={(e) => {
+                    if (
+                      typeof window !== 'undefined' &&
+                      (window as any).__mmosHasUnsavedAttendance &&
+                      pathname !== item.path
+                    ) {
+                      if (!window.confirm('You have unsaved attendance marks. Leave without saving?')) {
+                        e.preventDefault();
+                        return;
+                      }
+                      (window as any).__mmosHasUnsavedAttendance = false;
+                    }
+                  }}
+                >
                   <button
                     className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-left text-sm font-medium transition-all ${
                       isActive

@@ -119,17 +119,19 @@ export const PaymentUnbilledRegister: React.FC<PaymentUnbilledRegisterProps> = (
       const numPart = s.fide_id || s.id.replace(/\D/g, '').slice(0, 3) || '000';
       const displayId = s.flags?.custom_student_id || `${prefix}-${numPart}`;
 
-      // Overdue Classes and Value from student's own unbilled packages (avoids family double-counting, B21)
+      // Overdue Classes and Value: use canonical student flags (matches Dashboard, Executive, Action Centre, and Renewal)
+      const flagClasses = Number((s.flags as any)?.unpaid_classes || 0);
+      const flagValue = Number((s.flags as any)?.unpaid_value || 0);
       const ownUnbilledPkgs = packages.filter(p => p.student_id === s.id && p.kind === 'unbilled');
       const ownOverdueClasses = ownUnbilledPkgs.reduce((sum, p) => sum + Math.abs(Math.min(0, p.classes_remaining)), 0);
-      const overdueClasses = ownUnbilledPkgs.length > 0 ? ownOverdueClasses : ((s.flags as any)?.unpaid_classes || 0);
+      const overdueClasses = flagClasses > 0 ? flagClasses : ownOverdueClasses;
       const studentPkgsForRate = packages.filter(p => p.student_id === s.id && p.kind !== 'unbilled' && p.kind !== 'settled');
       const activePkgForRate = studentPkgsForRate.find(p => p.classes_remaining > 0) || studentPkgsForRate[studentPkgsForRate.length - 1] || null;
       const tiers = db.get<any>('tiers');
       const rate = activePkgForRate ? getPackageRate(activePkgForRate, invoices, tiers) : 125;
-      const overdueValue = ownUnbilledPkgs.length > 0
-        ? Math.round(overdueClasses * rate)
-        : ((s.flags as any)?.unpaid_value || 0);
+      const overdueValue = flagValue > 0
+        ? Math.round(flagValue)
+        : (overdueClasses > 0 ? Math.round(overdueClasses * rate) : 0);
 
       const isFrontDesk = currentUser.role === 'front_desk';
       const currentDubaiYear = getDubaiDateString().slice(0, 4);

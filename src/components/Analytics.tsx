@@ -589,7 +589,10 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
 
   const filteredStudents = useMemo(() => {
     return students.filter(s => {
-      if (filterCentre !== 'All' && s.centre_id !== (filterCentre === 'JLT' ? jltCentreId : bayCentreId)) return false;
+      if (filterCentre !== 'All') {
+        const matchedC = centres.find(c => c.name === filterCentre);
+        if (matchedC && s.centre_id !== matchedC.id) return false;
+      }
       
       // Filter level
       if (filterLevel !== 'All') {
@@ -1084,7 +1087,9 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
       });
       
       const stPkgs = packages.filter(p => p.student_id === s.id);
-      const totalRemaining = stPkgs.reduce((sum, p) => sum + p.classes_remaining, 0);
+      const totalRemaining = stPkgs.filter(p => p.classes_remaining > 0).reduce((sum, p) => sum + p.classes_remaining, 0);
+      const negUnbilled = stPkgs.filter(p => p.classes_remaining < 0).reduce((sum, p) => sum + Math.abs(p.classes_remaining), 0);
+      const unbilledCount = Math.max(negUnbilled, Number((s.flags as any)?.unpaid_classes || 0));
       
       const coach = coaches.find(c => c.id === s.coach_id);
       const coachName = coach ? coach.name : 'Unassigned';
@@ -1095,6 +1100,7 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
         ...s,
         classes30d,
         left: totalRemaining,
+        unbilledCount,
         coachName,
         segment
       };
@@ -1196,8 +1202,9 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
               <span className="font-bold text-[#C4A249] uppercase tracking-wider text-[10px] mr-1">SLICE</span>
               <select value={filterCentre} onChange={e => setFilterCentre(e.target.value)} className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none">
                 <option value="All">All centres</option>
-                <option value="Bay Avenue">Bay Avenue</option>
-                <option value="JLT">JLT</option>
+                {centres.map(c => (
+                  <option key={c.id} value={c.name}>{c.name}</option>
+                ))}
               </select>
               <select value={filterSegment} onChange={e => setFilterSegment(e.target.value)} className="bg-white border border-line rounded-lg px-2.5 py-1 text-xs text-ink outline-none">
                 <option value="All">All segments</option>
@@ -1521,7 +1528,9 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
                         <td className="py-2.5 px-3 text-ink">{row.centre_id === jltCentreId ? 'JLT' : 'Bay Avenue'}</td>
                         <td className="py-2.5 px-3 text-ink">{row.coachName}</td>
                         <td className="py-2.5 px-3 text-right font-bold text-ink">{row.classes30d}</td>
-                        <td className="py-2.5 px-3 text-right font-mono">{row.left}</td>
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          {row.left}{row.unbilledCount > 0 ? <span className="text-[10px] text-hot-custom ml-1">({row.unbilledCount} unbilled)</span> : ''}
+                        </td>
                         <td className="py-2.5 px-3 text-right">
                           <span className={`text-[8px] font-bold px-2 py-0.5 rounded-full border ${
                             row.segment === 'HEALTHY' 
@@ -1567,10 +1576,10 @@ export const Analytics: React.FC<AnalyticsProps> = ({ activeCentre, currentUser 
                       { m: 'Active rate', bay: `${activeRateBay}%`, jlt: `${activeRateJlt}%`, tot: `${students.length > 0 ? Math.round(((activeBay + activeJlt) / students.length) * 100) : 0}%` },
                       { m: 'Classes / 30d', bay: bayClasses30d.toString(), jlt: jltClasses30d.toString(), tot: (bayClasses30d + jltClasses30d).toString() },
                       ...(currentUser?.role === 'front_desk' ? [] : [
-                        { m: 'Run-rate / month', bay: `AED ${bayRunrate.toLocaleString()}`, jlt: `AED ${jltRunrate.toLocaleString()}`, tot: `AED ${(bayRunrate + jltRunrate).toLocaleString()}` },
-                        { m: 'Unbilled', bay: `AED ${bayUnbilled.toLocaleString()}`, jlt: `AED ${jltUnbilled.toLocaleString()}`, tot: `AED ${(bayUnbilled + jltUnbilled).toLocaleString()}` }
+                        { m: 'Run-rate / month', bay: `AED ${Math.round(bayRunrate).toLocaleString()}`, jlt: `AED ${Math.round(jltRunrate).toLocaleString()}`, tot: `AED ${Math.round(bayRunrate + jltRunrate).toLocaleString()}` },
+                        { m: 'Unbilled', bay: `AED ${Math.round(bayUnbilled).toLocaleString()}`, jlt: `AED ${Math.round(jltUnbilled).toLocaleString()}`, tot: `AED ${Math.round(bayUnbilled + jltUnbilled).toLocaleString()}` }
                       ]),
-                      { m: 'Enrolments (Jul MTD)', bay: newBayThisMonth.toString(), jlt: newJltThisMonth.toString(), tot: (newBayThisMonth + newJltThisMonth).toString() },
+                      { m: `Enrolments (${new Date(dubaiTodayStr + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', year: '2-digit' }).replace(' ', '-')} MTD)`, bay: newBayThisMonth.toString(), jlt: newJltThisMonth.toString(), tot: (newBayThisMonth + newJltThisMonth).toString() },
                     ].map((row, idx) => (
                       <tr key={idx} className="border-b border-line hover:bg-canvas/30 text-ink">
                         <td className="py-2.5 font-medium">{row.m}</td>

@@ -691,7 +691,12 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
 
   const stats = useMemo(() => {
     const classesCount = filteredSlots.length;
-    const markedCount = Object.values(markings).filter(v => v !== null).length;
+    const activeSlotIds = new Set(filteredSlots.map(s => s.id));
+    const markedCount = Object.entries(markings).filter(([k, v]) => {
+      if (v === null) return false;
+      const slotId = k.split('-').slice(0, -5).join('-') || k.split('-')[0];
+      return activeSlotIds.has(slotId) || filteredSlots.some(s => k.startsWith(`${s.id}-`));
+    }).length;
 
     return {
       classesCount,
@@ -981,9 +986,7 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
                 { name: 'Beginner 1', style: getLevelStyle('Beginner 1') },
                 { name: 'Beginner 2', style: getLevelStyle('Beginner 2') },
                 { name: 'Intermediate 1', style: getLevelStyle('Intermediate 1') },
-                { name: 'Intermediate 1+', style: getLevelStyle('Intermediate 1+') },
                 { name: 'Intermediate 2', style: getLevelStyle('Intermediate 2') },
-                { name: 'Junior Interm 1+', style: getLevelStyle('Junior Interm 1+') },
               ].map((lvl) => {
                 const isSelected = selectedLevelFilter === lvl.name;
                 return (
@@ -1070,7 +1073,7 @@ export const Schedule: React.FC<ScheduleProps> = ({ currentUser, activeCentre })
                           levelGroups[lvl].push(student);
                         });
 
-                        const levelOrder = ['Beginner 1', 'Beginner 2', 'Intermediate 1', 'Intermediate 1+', 'Intermediate 2', 'Junior Interm 1+', 'Advanced', 'Pro-Track'];
+                        const levelOrder = ['Beginner 1', 'Beginner 2', 'Intermediate 1', 'Intermediate 2', 'Advanced', 'Pro-Track'];
                         const sortedLevelKeys = Object.keys(levelGroups).sort((a, b) => {
                           const idxA = levelOrder.findIndex(l => a.toLowerCase().includes(l.toLowerCase()));
                           const idxB = levelOrder.findIndex(l => b.toLowerCase().includes(l.toLowerCase()));

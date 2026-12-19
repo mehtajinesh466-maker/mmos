@@ -1937,22 +1937,29 @@ async function createStudentRecordWithPackage(
 export async function registerStudent(data: any) {
   const session = await verifySession();
   if (session.user.role !== 'owner' && session.user.role !== 'front_desk') {
-    throw new Error("Unauthorized");
+    return { __error: "Unauthorized" };
   }
 
-  const familyId = await resolveOrCreateFamily(data);
-  await checkDuplicateStudent(data.name, data.dob, familyId, data.allowDuplicate);
+  try {
+    const familyId = await resolveOrCreateFamily(data);
+    await checkDuplicateStudent(data.name, data.dob, familyId, data.allowDuplicate);
 
-  const tier = data.tier_id
-    ? await prisma.tier.findUnique({ where: { id: data.tier_id } })
-    : null;
+    let tier = data.tier_id
+      ? await prisma.tier.findUnique({ where: { id: data.tier_id } })
+      : null;
+    if (!tier && (Number(data.package_size) > 0 || Number(data.amount) > 0)) {
+      tier = await prisma.tier.findFirst();
+    }
 
-  const siblingDiscount = Number(data.discount_pct) || (data.sibling === 'Yes' || data.family_id ? 10 : 0);
-  return createStudentRecordWithPackage(
-    { ...data, discount_pct: siblingDiscount, is_family_shared: false },
-    familyId,
-    tier
-  );
+    const siblingDiscount = Number(data.discount_pct) || (data.sibling === 'Yes' || data.family_id ? 10 : 0);
+    return await createStudentRecordWithPackage(
+      { ...data, discount_pct: siblingDiscount, is_family_shared: false },
+      familyId,
+      tier
+    );
+  } catch (err: any) {
+    return { __error: err?.message || "Failed to register student" };
+  }
 }
 
 /**
